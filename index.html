@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>A-MarkdownUI Editor — 4-Section Editor, Outline, Preview & Validator</title>
+  <meta name="description" content="Interactive A-MarkdownUI editor with live preview, schema outline, and real-time validator to jump directly to errors.">
+  
+  <!-- CodeMirror 5 Core & Addons -->
+  <link rel="stylesheet" href="/node_modules/codemirror/lib/codemirror.css">
+  <link rel="stylesheet" href="/node_modules/codemirror/addon/fold/foldgutter.css">
+  <link rel="stylesheet" href="/node_modules/codemirror/addon/hint/show-hint.css">
+  <link rel="stylesheet" href="/node_modules/codemirror/theme/dracula.css">
+
+  <!-- Master Stylesheet -->
+  <link rel="stylesheet" href="style.css">
+  <!-- MarkdownUI Official Web Library Stylesheet -->
+  <link rel="stylesheet" href="markdown-ui.css">
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body class="theme-dark layout-split">
+  <div class="app-layout">
+    <!-- Clean Minimal Navigation Bar -->
+    <header class="navbar" id="topNavbar">
+      <div class="nav-brand">
+        <div class="logo-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polyline points="16 18 22 12 16 6"></polyline>
+            <polyline points="8 6 2 12 8 18"></polyline>
+            <circle cx="12" cy="12" r="2"></circle>
+          </svg>
+        </div>
+        
+        <div class="brand-text">
+          <h1>A-MarkdownUI <span class="highlight">Editor</span></h1>
+        </div>
+      </div>
+
+      <!-- Right Actions: Schema Validation Status & Theme Toggle -->
+      <div class="nav-actions">
+        <div class="status-badge-nav" id="navStatusBadge" title="Validation status">
+          <span class="status-dot-sm" id="navStatusDot"></span>
+          <span id="navStatusText">Schema Valid</span>
+        </div>
+
+        <button id="themeToggleBtn" class="btn btn-icon btn-sm" title="Toggle Dark/Light Theme" aria-label="Toggle Dark/Light Theme">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace: Exactly 4 Sections (Editor, Schema Outline, Preview, Validator) -->
+    <main class="workspace-main" id="mainWorkspace">
+      <!-- ====================================================================
+           COLUMN 1 (LEFT): Editor (top) + Schema Outline (bottom)
+           ==================================================================== -->
+      <section class="workspace-pane editor-pane" id="editorPane">
+        <!-- 1. SECTION: Editor (Type / Copy Markdown text) -->
+        <div class="editor-section" id="editorSection">
+          <div class="pane-header editor-pane-header">
+            <div class="pane-title">
+              <span class="file-icon">✏️</span>
+              <span>1. Editor</span>
+              <span class="live-pill">Live Sync</span>
+            </div>
+
+            <div class="editor-header-controls">
+              <div class="fold-btn-group" role="group" aria-label="Editor code folding controls">
+                <button id="editorCollapseAllBtn" class="btn-xs btn-fold-action" title="Collapse all groups & sections (Ctrl+Q / Cmd+Q)">
+                  <span class="fold-btn-symbol">⊟</span>
+                  <span>Collapse All</span>
+                </button>
+                <button id="editorExpandAllBtn" class="btn-xs btn-fold-action" title="Expand all sections">
+                  <span class="fold-btn-symbol">⊞</span>
+                  <span>Expand All</span>
+                </button>
+              </div>
+
+              <div class="editor-stats">
+                <span id="lineCount" class="stat-badge">0 lines</span>
+                <span id="charCount" class="stat-badge">0 chars</span>
+                <span id="foldedCount" class="stat-badge stat-badge-accent" style="display:none;">0 folded</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- CodeMirror Editor Container -->
+          <div class="editor-container" id="editorContainer">
+            <textarea id="editorTextarea"></textarea>
+          </div>
+
+          <footer class="editor-footer">
+            <div class="footer-left">
+              <span class="keyboard-hint"><kbd>Ctrl+Q</kbd> Fold</span>
+              <span class="keyboard-hint">Type or paste MarkdownUI text</span>
+            </div>
+            <div class="footer-right">
+              <span id="cursorPosition">Ln 1, Col 1</span>
+              <span class="encoding-badge">UTF-8</span>
+            </div>
+          </footer>
+        </div>
+
+        <!-- Draggable Horizontal Splitter (Editor ↕ Schema Outline) -->
+        <div class="horizontal-splitter" id="editorOutlineSplitter" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to resize Editor and Schema Outline (Double click to reset 65/35)">
+          <div class="h-splitter-line"></div>
+          <div class="h-splitter-handle" aria-hidden="true">
+            <span class="h-handle-bar"></span>
+          </div>
+        </div>
+
+        <!-- 2. SECTION: Schema Outline (Clicking jumps to section) -->
+        <section class="schema-outline-pane" id="schemaOutlinePane" aria-label="Schema Outline">
+          <div class="outline-header">
+            <div class="outline-title">
+              <span class="outline-icon">📐</span>
+              <span>2. Schema Outline</span>
+              <span class="count-pill" id="treeSectionCount">0</span>
+              <span class="outline-hint">Click section to jump</span>
+            </div>
+
+            <div class="outline-actions">
+              <div class="outline-search-box">
+                <input type="text" id="treeSearchInput" placeholder="Filter sections..." />
+              </div>
+              <button id="expandAllSectionsBtn" class="btn-xs" title="Expand all sections in editor">Expand All</button>
+              <button id="collapseAllSectionsBtn" class="btn-xs" title="Collapse all sections in editor">Collapse All</button>
+            </div>
+          </div>
+
+          <!-- Scrollable Schema Section Tree -->
+          <div class="schema-tree-scrollable" id="schemaTreeContainer"></div>
+        </section>
+      </section>
+
+      <!-- Center: Draggable Vertical Splitter (Left Column ↔ Right Column) -->
+      <div class="workspace-splitter" id="workspaceSplitter" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize Editor/Outline and Preview/Validator (Double click to reset 50/50)">
+        <div class="splitter-line"></div>
+        <div class="splitter-handle" aria-hidden="true">
+          <span class="handle-bar"></span>
+        </div>
+      </div>
+
+      <!-- ====================================================================
+           COLUMN 2 (RIGHT): Live Preview (top) + Validator (bottom)
+           ==================================================================== -->
+      <section class="workspace-pane preview-pane" id="previewPane">
+        <!-- 3. SECTION: Live Component Preview (Real UI) -->
+        <div class="preview-section" id="previewSection">
+          <div class="pane-header preview-pane-header">
+            <div class="pane-title">
+              <span class="file-icon">👁️</span>
+              <span>3. Preview</span>
+              <span class="sync-indicator">
+                <span class="pulse-ring"></span>
+                <span>Live UI</span>
+              </span>
+            </div>
+            <div class="preview-actions">
+              <div class="preview-action-toast" id="previewActionToast" title="Real-time Action Feedback">Ready for interaction</div>
+              
+              <select id="previewThemeSelect" class="preview-theme-select" title="Switch MarkdownUI Theme Preset">
+                <option value="dark" selected>Cyberpunk Dark</option>
+                <option value="default">Default Indigo</option>
+                <option value="fintech">Fintech Emerald</option>
+                <option value="sunset">Sunset Coral</option>
+                <option value="nordic">Nordic Slate</option>
+                <option value="amethyst">Royal Amethyst</option>
+              </select>
+
+              <div class="preview-viewport-toggle" role="group" aria-label="Device Viewport Width">
+                <button type="button" class="btn-xs btn-viewport active" data-width="100%" title="Full Width Desktop (100%)">
+                  <span>100%</span>
+                </button>
+                <button type="button" class="btn-xs btn-viewport" data-width="768px" title="Tablet Viewport (768px)">
+                  <span>Tablet</span>
+                </button>
+                <button type="button" class="btn-xs btn-viewport" data-width="375px" title="Mobile Viewport (375px)">
+                  <span>Mobile</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="preview-scrollable" id="previewContainer">
+            <div class="preview-viewport-wrapper" id="previewViewportWrapper">
+              <markdown-view id="appMarkdownView" markdown-padding></markdown-view>
+            </div>
+          </div>
+        </div>
+
+        <!-- Draggable Horizontal Splitter (Preview ↕ Validator) -->
+        <div class="horizontal-splitter" id="previewDiagnosticsSplitter" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to resize Preview and Validator (Double click to reset 65/35)">
+          <div class="h-splitter-line"></div>
+          <div class="h-splitter-handle" aria-hidden="true">
+            <span class="h-handle-bar"></span>
+          </div>
+        </div>
+
+        <!-- 4. SECTION: Validator (Errors & Warnings Only — Click to Jump) -->
+        <section class="diagnostics-pane validator-pane" id="previewDiagnosticsPane" aria-label="Schema Validator">
+          <div class="validator-header">
+            <div class="validator-title">
+              <span class="validator-icon">⚡</span>
+              <span>4. Validator</span>
+              <span class="count-pill" id="countTotal">0</span>
+              <span class="validator-hint">Click error to jump in editor</span>
+            </div>
+
+            <div class="validator-actions">
+              <div class="filter-chips">
+                <button class="filter-chip active" data-filter="all">All (<span id="chipAllCount">0</span>)</button>
+                <button class="filter-chip chip-error" data-filter="errors">Errors (<span id="countErrors">0</span>)</button>
+                <button class="filter-chip chip-warning" data-filter="warnings">Warnings (<span id="countWarnings">0</span>)</button>
+              </div>
+
+              <div class="search-box">
+                <input type="text" id="diagSearchInput" placeholder="Filter errors..." />
+              </div>
+            </div>
+          </div>
+
+          <!-- Validator Error Cards List (Click to jump directly to line) -->
+          <div class="diagnostics-scrollable validator-scrollable" id="diagnosticsList"></div>
+        </section>
+      </section>
+    </main>
+
+    <!-- Global Toast Alert -->
+    <div id="toast" class="toast" role="alert" aria-live="assertive"></div>
+  </div>
+
+  <!-- CodeMirror Scripts -->
+  <script src="/node_modules/codemirror/lib/codemirror.js"></script>
+  <script src="/node_modules/codemirror/mode/markdown/markdown.js"></script>
+  <script src="/node_modules/codemirror/addon/fold/foldcode.js"></script>
+  <script src="/node_modules/codemirror/addon/fold/foldgutter.js"></script>
+  <script src="/node_modules/codemirror/addon/hint/show-hint.js"></script>
+
+  <!-- Application Logic -->
+  <script type="module" src="app.js"></script>
+</body>
+</html>

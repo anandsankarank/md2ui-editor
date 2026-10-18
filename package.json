@@ -1,0 +1,14 @@
+{
+  "name": "md2ui-editor",
+  "version": "1.2.0",
+  "description": "Interactive Schema Validation, AST Inspection, and Live Preview for A-MarkdownUI",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build:web": "../../packages/web/node_modules/.bin/esbuild ../../packages/web/packages/web/src/index.ts --bundle --format=esm --outfile=markdown-ui.js && cat ../../packages/web/packages/web/src/styles/tokens.css ../../packages/web/packages/web/src/styles/adaptive.css ../../packages/web/packages/web/src/styles/components.css > markdown-ui.css"
+  },
+  "dependencies": {
+    "codemirror": "^5.65.21"
+  }
+}
