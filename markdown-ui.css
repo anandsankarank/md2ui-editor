@@ -124,6 +124,9 @@ markdown-view,
   --mdui-card-gap: 16px;
   --mdui-grid-card-padding: 18px 20px;
   --mdui-grid-card-gap: 12px;
+  --mdui-grid-compact-card-padding: 12px 14px;
+  --mdui-grid-compact-card-gap: 8px;
+  --mdui-grid-compact-gap: 12px;
 
   --mdui-input-padding: 10px 14px;
   --mdui-input-bg: #f1f5f9;
@@ -655,6 +658,37 @@ markdown-view[data-screen-class="compact"] .mdui-hero {
 .mdui-grid > * > .mdui-card {
   padding: var(--mdui-grid-card-padding, 18px 20px);
   gap: var(--mdui-grid-card-gap, 10px);
+}
+
+/* Compact / Mobile Responsive Grid (Solution 2):
+   Guarantees 2 columns on phones (340px–600px) at standard font sizes,
+   with adaptive compact gap and padding.
+   Automatically reflows into 1 column when Dynamic Type / font scaling expands. */
+@container (max-width: 719px) {
+  .mdui-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, max(130px, 9.5em)), 1fr));
+    gap: var(--mdui-grid-compact-gap, 12px);
+  }
+
+  .mdui-grid > .mdui-card,
+  .mdui-grid > * > .mdui-card {
+    padding: var(--mdui-grid-compact-card-padding, 12px 14px);
+    gap: var(--mdui-grid-compact-card-gap, 8px);
+  }
+}
+
+a-mdui[data-screen-class="compact"] .mdui-grid,
+markdown-view[data-screen-class="compact"] .mdui-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(130px, 9.5em)), 1fr));
+  gap: var(--mdui-grid-compact-gap, 12px);
+}
+
+a-mdui[data-screen-class="compact"] .mdui-grid > .mdui-card,
+a-mdui[data-screen-class="compact"] .mdui-grid > * > .mdui-card,
+markdown-view[data-screen-class="compact"] .mdui-grid > .mdui-card,
+markdown-view[data-screen-class="compact"] .mdui-grid > * > .mdui-card {
+  padding: var(--mdui-grid-compact-card-padding, 12px 14px);
+  gap: var(--mdui-grid-compact-card-gap, 8px);
 }
 
 /* ==========================================================================
