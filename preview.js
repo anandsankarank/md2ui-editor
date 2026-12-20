@@ -1,7 +1,7 @@
 /**
  * MarkdownUI Live Visual Preview Adapter
  * 
- * Powered by the official @markdown-ui/web Web Component library (/Users/anand/Desktop/web).
+ * Powered by the official @a-mdui/web Web Component library.
  * Translates MarkdownUI syntax and AST into interactive, responsive, native-style Web UI.
  */
 

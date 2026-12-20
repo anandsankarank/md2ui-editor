@@ -377,6 +377,46 @@ var MarkdownMetricDeltaParser = class {
     if (tokens.length === 0)
       return null;
     let delta = tokens[0];
+    let isStatusBadge = false;
+    let badgeClass = "";
+    if (delta.startsWith(".")) {
+      badgeClass = delta.slice(1).toLowerCase();
+      const recognized = ["success", "destructive", "danger", "warning", "info", "primary", "neutral", "good", "bad"];
+      if (recognized.includes(badgeClass)) {
+        isStatusBadge = true;
+      } else {
+        return null;
+      }
+    } else if (delta.startsWith("#") || delta.includes(":")) {
+      return null;
+    }
+    if (isStatusBadge) {
+      let badgeStyle2 = "neutral";
+      let sentiment2 = "neutral";
+      if (badgeClass === "success" || badgeClass === "good") {
+        badgeStyle2 = "success";
+        sentiment2 = "positive";
+      } else if (badgeClass === "destructive" || badgeClass === "danger" || badgeClass === "bad") {
+        badgeStyle2 = "destructive";
+        sentiment2 = "negative";
+      } else if (badgeClass === "warning") {
+        badgeStyle2 = "warning";
+        sentiment2 = "neutral";
+      } else if (badgeClass === "info" || badgeClass === "primary") {
+        badgeStyle2 = "info";
+        sentiment2 = "neutral";
+      }
+      const deltaLabel = tokens[1] || badgeClass;
+      return {
+        numeral,
+        delta: deltaLabel,
+        arrow: "",
+        sentiment: sentiment2,
+        badgeStyle: badgeStyle2,
+        period,
+        level
+      };
+    }
     const modifiers = tokens.slice(1).map((t) => t.toLowerCase());
     const isNeutral = delta.toLowerCase() === "neutral" || delta === "0" || delta === "0%" || delta === "0.0%";
     const isNegativeDelta = delta.startsWith("-");
@@ -448,23 +488,31 @@ var MarkdownActionHelper = class {
       }
       return { type: "set", payload: body, assignments };
     }
+    if (trimmed.startsWith("copy:") || trimmed.startsWith("clipboard:")) {
+      return { type: "copy", payload: trimmed.replace(/^(copy|clipboard):/, "").trim() };
+    }
     if (trimmed.startsWith("toggle:")) {
       return { type: "toggle", payload: trimmed.slice(7).trim() };
     }
     if (trimmed.startsWith("clear:")) {
       return { type: "clear", payload: trimmed.slice(6).trim() };
     }
-    if (trimmed.startsWith("delete:") || trimmed.startsWith("remove:")) {
-      return { type: "delete", payload: trimmed.replace(/^(delete|remove):/, "").trim() };
+    if (trimmed.startsWith("delete:") || trimmed.startsWith("remove:") || trimmed.startsWith("remove-item:")) {
+      return { type: "delete", payload: trimmed.replace(/^(delete|remove|remove-item):/, "").trim() };
     }
-    if (trimmed.startsWith("insert:") || trimmed.startsWith("push:")) {
-      return { type: "insert", payload: trimmed.replace(/^(insert|push):/, "").trim() };
+    if (trimmed.startsWith("insert:") || trimmed.startsWith("push:") || trimmed.startsWith("insert-item:")) {
+      return { type: "insert", payload: trimmed.replace(/^(insert|push|insert-item):/, "").trim() };
     }
     if (trimmed.startsWith("openExample:")) {
       return { type: "openExample", payload: trimmed.slice(12).trim() };
     }
-    if (trimmed.startsWith("submit:") || trimmed === "submit") {
-      return { type: "submit", payload: trimmed.replace(/^submit:?/, "").trim() };
+    if (trimmed.startsWith("submit:") || trimmed.startsWith("submit(") || trimmed === "submit") {
+      let payload = trimmed.replace(/^submit:?/, "").trim();
+      const parenMatch = payload.match(/^\(([^)]*)\)$/);
+      if (parenMatch) {
+        payload = parenMatch[1].trim();
+      }
+      return { type: "submit", payload };
     }
     if (trimmed.startsWith("open-panel:") || trimmed.startsWith("panel:")) {
       return { type: "open-panel", payload: trimmed.replace(/^(open-panel|panel):/, "").trim().replace(/^>>>\s*/, "") };
@@ -626,8 +674,50 @@ var MarkdownActionHelper = class {
   }
 };
 
+// ../../packages/web/packages/core/dist/utility/DeterministicId.js
+var counters = /* @__PURE__ */ new Map();
+function resetDeterministicIds() {
+  counters.clear();
+}
+function nextDeterministicId(prefix) {
+  const next = (counters.get(prefix) ?? 0) + 1;
+  counters.set(prefix, next);
+  return `${prefix}-${next}`;
+}
+
 // ../../packages/web/packages/core/dist/entity/MarkdownInput.js
 var MarkdownInputParser = class _MarkdownInputParser {
+  static canonicalTypeOf(name) {
+    const lower = name.toLowerCase();
+    switch (lower) {
+      case "string":
+        return "text";
+      case "bool":
+      case "boolean":
+      case "switch":
+        return "toggle";
+      case "multiline":
+        return "textarea";
+      case "date-picker":
+        return "datepicker";
+      case "multi-selection":
+      case "multiselect":
+        return "selections";
+      case "single-selection":
+      case "select":
+      case "radio":
+        return "singleSelection";
+      case "range":
+        return "slider";
+      case "meter":
+      case "progressbar":
+        return "progress";
+      case "searchable-picker":
+        return "searchablePicker";
+      default:
+        return name;
+    }
+  }
   /**
    * Infers widget typeOf from type attribute according to SYNTAX.md §Type Inference.
    */
@@ -635,8 +725,10 @@ var MarkdownInputParser = class _MarkdownInputParser {
     const t = (type || "").toLowerCase().trim();
     switch (t) {
       case "string":
+      case "text":
       case "email":
       case "phone":
+      case "tel":
       case "number":
       case "decimal":
         return "text";
@@ -731,14 +823,14 @@ var MarkdownInputParser = class _MarkdownInputParser {
     if (firstWordMatch) {
       const candidate = firstWordMatch[1];
       if (knownTypes.includes(candidate)) {
-        typeOf = _MarkdownInputParser.inferTypeOf(candidate);
+        typeOf = _MarkdownInputParser.canonicalTypeOf(candidate);
         rest = rest.slice(firstWordMatch[0].length).trim();
       } else if (!explicitId) {
         explicitId = candidate;
         rest = rest.slice(firstWordMatch[0].length).trim();
         const nextWordMatch = rest.match(/^([a-zA-Z0-9_\-]+)\s+/);
         if (nextWordMatch && knownTypes.includes(nextWordMatch[1])) {
-          typeOf = _MarkdownInputParser.inferTypeOf(nextWordMatch[1]);
+          typeOf = _MarkdownInputParser.canonicalTypeOf(nextWordMatch[1]);
           rest = rest.slice(nextWordMatch[0].length).trim();
         }
       }
@@ -761,7 +853,7 @@ var MarkdownInputParser = class _MarkdownInputParser {
       if (label) {
         id = label.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
       } else {
-        id = `input_${Math.random().toString(36).slice(2, 8)}`;
+        id = nextDeterministicId("input");
       }
     }
     const attributes = {};
@@ -941,12 +1033,75 @@ var MarkdownInputParser = class _MarkdownInputParser {
 
 // ../../packages/web/packages/core/dist/entity/MarkdownGroup.js
 var MarkdownGroupHelper = class {
+  /**
+   * Splits single-line container content on `|` only when `|` is a cell separator
+   * (outside `{{ ... }}`, `[...](...)`, quotes, and not `||` or `\|`).
+   */
+  static splitSingleLineCells(content) {
+    const cells = [];
+    let current = "";
+    let inQuote = null;
+    let interpDepth = 0;
+    let bracketDepth = 0;
+    let parenDepth = 0;
+    for (let i = 0; i < content.length; i++) {
+      const ch = content[i];
+      if (ch === "\\" && i + 1 < content.length) {
+        current += ch + content[i + 1];
+        i++;
+        continue;
+      }
+      if ((ch === '"' || ch === "'") && interpDepth === 0) {
+        if (inQuote === null) {
+          inQuote = ch;
+        } else if (inQuote === ch) {
+          inQuote = null;
+        }
+        current += ch;
+        continue;
+      }
+      if (!inQuote) {
+        if (ch === "{" && content[i + 1] === "{") {
+          interpDepth++;
+          current += "{{";
+          i++;
+          continue;
+        }
+        if (ch === "}" && content[i + 1] === "}" && interpDepth > 0) {
+          interpDepth--;
+          current += "}}";
+          i++;
+          continue;
+        }
+        if (interpDepth === 0) {
+          if (ch === "[")
+            bracketDepth++;
+          else if (ch === "]" && bracketDepth > 0)
+            bracketDepth--;
+          else if (ch === "(")
+            parenDepth++;
+          else if (ch === ")" && parenDepth > 0)
+            parenDepth--;
+        }
+      }
+      if (ch === "|" && !inQuote && interpDepth === 0 && bracketDepth === 0 && parenDepth === 0 && content[i + 1] !== "|" && (i === 0 || content[i - 1] !== "|")) {
+        cells.push(current.trim());
+        current = "";
+      } else {
+        current += ch;
+      }
+    }
+    if (current.trim().length > 0 || cells.length > 0) {
+      cells.push(current.trim());
+    }
+    return cells;
+  }
   static parseFence(line) {
     const trimmed = line.trim();
     const content = trimmed.replace(/^:::\s*/, "").trim();
     if (!content) {
       return {
-        id: `group_${Math.random().toString(36).slice(2, 8)}`,
+        id: nextDeterministicId("group"),
         style: "plain",
         compoundStyles: ["plain"],
         isCustomStyle: false,
@@ -954,10 +1109,11 @@ var MarkdownGroupHelper = class {
       };
     }
     let singleLineContent;
-    let mainHeader = content;
-    const pipeIdx = content.indexOf("|");
-    if (pipeIdx !== -1) {
-      singleLineContent = content;
+    const cleanContent = content.replace(/\s*:::\s*$/, "");
+    let mainHeader = cleanContent;
+    const splitCells = this.splitSingleLineCells(cleanContent);
+    if (splitCells.length >= 2) {
+      singleLineContent = cleanContent;
     }
     const tokens = [];
     let curToken = "";
@@ -978,6 +1134,9 @@ var MarkdownGroupHelper = class {
     }
     if (curToken)
       tokens.push(curToken);
+    while (tokens.length > 1 && (tokens[0].endsWith(",") || tokens[0].endsWith("+") || tokens[1].startsWith(",") || tokens[1].startsWith("+"))) {
+      tokens[0] = tokens[0] + tokens.splice(1, 1)[0];
+    }
     const first = tokens[0] || "plain";
     let style = "plain";
     let id = "";
@@ -1028,7 +1187,7 @@ var MarkdownGroupHelper = class {
       "donutChart",
       "progressChart"
     ];
-    const isCompound = first.includes("+");
+    const isCompound = first.includes("+") || first.includes(",");
     const isNamespaced = first.includes(":") && !first.startsWith("if:") && !first.startsWith("unless:");
     const isKnown = knownArchetypes.includes(first) || knownArchetypes.includes(first.toLowerCase());
     let startIdx = 1;
@@ -1036,88 +1195,115 @@ var MarkdownGroupHelper = class {
     if (tokens[1] && !tokens[1].includes("=") && !tokens[1].includes(":") && !tokens[1].startsWith("{")) {
       if (first.toLowerCase() === "spacer" && /^\d+(px|pt|rem)?$/.test(tokens[1])) {
         attributes.height = tokens[1];
-        id = `spacer_${Math.random().toString(36).slice(2, 8)}`;
+        id = nextDeterministicId("spacer");
         startIdx = 2;
       } else {
         id = tokens[1];
         startIdx = 2;
       }
     } else {
-      id = `group_${Math.random().toString(36).slice(2, 8)}`;
+      id = nextDeterministicId("group");
     }
+    const cleanCondition = (raw, stripClosingParen) => {
+      let c = raw.trim();
+      if (stripClosingParen && c.endsWith(")")) {
+        c = c.slice(0, -1).trim();
+      }
+      if (c.startsWith('"') && c.endsWith('"') || c.startsWith("'") && c.endsWith("'")) {
+        const inner = c.slice(1, -1);
+        if (!inner.includes(c[0])) {
+          c = inner.trim();
+        }
+      }
+      return c;
+    };
     for (let ti = startIdx; ti < tokens.length; ti++) {
       let token = tokens[ti];
-      if (token.startsWith("{") && token.endsWith("}")) {
+      let hadLeadingParen = false;
+      if (token.startsWith("{") && token.endsWith("}") || token.startsWith("(") && token.endsWith(")")) {
         token = token.slice(1, -1);
+      } else if (token.startsWith("(")) {
+        token = token.slice(1);
+        hadLeadingParen = true;
       }
       if (token === "if:" || token === "if=") {
         if (ti + 1 < tokens.length) {
           const firstCondToken = tokens[++ti];
           if (firstCondToken.startsWith('"') || firstCondToken.startsWith("'")) {
-            condition = firstCondToken.replace(/^['"]|['"]$/g, "");
+            condition = cleanCondition(firstCondToken, hadLeadingParen);
           } else {
             const condParts = [firstCondToken];
             while (ti + 1 < tokens.length && !tokens[ti + 1].startsWith("{") && !tokens[ti + 1].endsWith(":") && !/^[a-zA-Z0-9_-]+[:=]/.test(tokens[ti + 1])) {
               condParts.push(tokens[++ti]);
             }
-            condition = condParts.join(" ").replace(/^['"]|['"]$/g, "");
+            condition = cleanCondition(condParts.join(" "), hadLeadingParen);
           }
         }
       } else if (token.startsWith("if:") || token.startsWith("if=")) {
         const firstCond = token.slice(3);
         if (firstCond.startsWith('"') || firstCond.startsWith("'")) {
-          condition = firstCond.replace(/^['"]|['"]$/g, "");
+          condition = cleanCondition(firstCond, hadLeadingParen);
         } else {
           const condParts = [firstCond];
           while (ti + 1 < tokens.length && !tokens[ti + 1].startsWith("{") && !tokens[ti + 1].endsWith(":") && !/^[a-zA-Z0-9_-]+[:=]/.test(tokens[ti + 1])) {
             condParts.push(tokens[++ti]);
           }
-          condition = condParts.join(" ").replace(/^['"]|['"]$/g, "");
+          condition = cleanCondition(condParts.join(" "), hadLeadingParen);
         }
       } else if (token === "unless:" || token === "unless=") {
         if (ti + 1 < tokens.length) {
           const firstCondToken = tokens[++ti];
           if (firstCondToken.startsWith('"') || firstCondToken.startsWith("'")) {
-            condition = `!(${firstCondToken.replace(/^['"]|['"]$/g, "")})`;
+            condition = `!(${cleanCondition(firstCondToken, hadLeadingParen)})`;
           } else {
             const condParts = [firstCondToken];
             while (ti + 1 < tokens.length && !tokens[ti + 1].startsWith("{") && !tokens[ti + 1].endsWith(":") && !/^[a-zA-Z0-9_-]+[:=]/.test(tokens[ti + 1])) {
               condParts.push(tokens[++ti]);
             }
-            condition = `!(${condParts.join(" ").replace(/^['"]|['"]$/g, "")})`;
+            condition = `!(${cleanCondition(condParts.join(" "), hadLeadingParen)})`;
           }
         }
       } else if (token.startsWith("unless:") || token.startsWith("unless=")) {
         const firstCond = token.slice(7);
         if (firstCond.startsWith('"') || firstCond.startsWith("'")) {
-          condition = `!(${firstCond.replace(/^['"]|['"]$/g, "")})`;
+          condition = `!(${cleanCondition(firstCond, hadLeadingParen)})`;
         } else {
           const condParts = [firstCond];
           while (ti + 1 < tokens.length && !tokens[ti + 1].startsWith("{") && !tokens[ti + 1].endsWith(":") && !/^[a-zA-Z0-9_-]+[:=]/.test(tokens[ti + 1])) {
             condParts.push(tokens[++ti]);
           }
-          condition = `!(${condParts.join(" ").replace(/^['"]|['"]$/g, "")})`;
+          condition = `!(${cleanCondition(condParts.join(" "), hadLeadingParen)})`;
         }
       } else if (token.endsWith(":") && ti + 1 < tokens.length) {
         const k = token.slice(0, -1);
-        const v = tokens[++ti].replace(/^['"]|['"]$/g, "");
+        const v = tokens[++ti].replace(/^['"]|['"]$/g, "").replace(/\)+$/, "");
+        if (k === "id")
+          id = v;
         attributes[k] = v;
       } else if (token.includes("=")) {
         const eq = token.indexOf("=");
         const k = token.slice(0, eq);
-        const v = token.slice(eq + 1).replace(/^['"]|['"]$/g, "");
+        const v = token.slice(eq + 1).replace(/^['"]|['"]$/g, "").replace(/\)+$/, "");
+        if (k === "id")
+          id = v;
         attributes[k] = v;
       } else if (token.includes(":")) {
         const colon = token.indexOf(":");
         const k = token.slice(0, colon);
-        const v = token.slice(colon + 1).replace(/^['"]|['"]$/g, "");
+        const v = token.slice(colon + 1).replace(/^['"]|['"]$/g, "").replace(/\)+$/, "");
+        if (k === "id")
+          id = v;
         attributes[k] = v;
       } else {
-        attributes[token] = "true";
+        const cleanTok = token.replace(/\)+$/, "");
+        attributes[cleanTok] = "true";
       }
     }
-    const compoundStyles = style.split("+");
-    const isCustomStyle = !isKnown && !compoundStyles.every((s) => knownArchetypes.includes(s));
+    const compoundStyles = style.split(/[+,]/).map((s) => s.trim()).filter(Boolean);
+    const isCustomStyle = !isKnown && !compoundStyles.every((s) => knownArchetypes.includes(s) || knownArchetypes.includes(s.toLowerCase()));
+    if (condition && !attributes.if) {
+      attributes.if = condition;
+    }
     return {
       id,
       style,
@@ -1255,17 +1441,37 @@ function themeToCssVariables(theme) {
 }
 
 // ../../packages/web/packages/core/dist/utility/DateParser.js
+var SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var LONG_MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December"
+];
 var DateParser = class {
   static parse(input) {
-    if (!input)
+    if (input === void 0 || input === null || input === "")
       return null;
     if (input instanceof Date)
       return isNaN(input.getTime()) ? null : input;
     if (typeof input === "number") {
-      const d = new Date(input);
+      if (isNaN(input))
+        return null;
+      const ms = input > 1e8 && input < 1e11 ? input * 1e3 : input;
+      const d = new Date(ms);
       return isNaN(d.getTime()) ? null : d;
     }
-    const trimmed = input.trim();
+    const trimmed = String(input).trim();
+    if (!trimmed)
+      return null;
     const lower = trimmed.toLowerCase();
     const now = /* @__PURE__ */ new Date();
     if (lower === "today" || lower === "now") {
@@ -1281,6 +1487,12 @@ var DateParser = class {
       yesterday.setDate(yesterday.getDate() - 1);
       return yesterday;
     }
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const num = Number(trimmed);
+      const ms = num > 1e8 && num < 1e11 ? num * 1e3 : num;
+      const d = new Date(ms);
+      return isNaN(d.getTime()) ? null : d;
+    }
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
       const [year, month, day] = trimmed.split("-").map(Number);
       return new Date(year, month - 1, day);
@@ -1288,16 +1500,44 @@ var DateParser = class {
     const parsed = new Date(trimmed);
     return isNaN(parsed.getTime()) ? null : parsed;
   }
-  static format(date, pattern = "yyyy-MM-dd") {
+  static format(date, pattern = "MMM d, yyyy") {
     if (!date || isNaN(date.getTime()))
       return "";
     const y = date.getFullYear();
-    const m = String(date.getMonth() + 1).padStart(2, "0");
-    const d = String(date.getDate()).padStart(2, "0");
-    const h = String(date.getHours()).padStart(2, "0");
-    const min = String(date.getMinutes()).padStart(2, "0");
-    const s = String(date.getSeconds()).padStart(2, "0");
-    return pattern.replace(/yyyy/g, String(y)).replace(/MM/g, m).replace(/dd/g, d).replace(/HH/g, h).replace(/mm/g, min).replace(/ss/g, s);
+    const yy = String(y).slice(-2);
+    const monthIdx = date.getMonth();
+    const M = String(monthIdx + 1);
+    const MM = M.padStart(2, "0");
+    const MMM = SHORT_MONTHS[monthIdx];
+    const MMMM = LONG_MONTHS[monthIdx];
+    const dNum = date.getDate();
+    const d = String(dNum);
+    const dd = d.padStart(2, "0");
+    const H24 = date.getHours();
+    const HH = String(H24).padStart(2, "0");
+    const h12 = H24 % 12 === 0 ? 12 : H24 % 12;
+    const h = String(h12);
+    const hh = h.padStart(2, "0");
+    const mm = String(date.getMinutes()).padStart(2, "0");
+    const ss = String(date.getSeconds()).padStart(2, "0");
+    const ampm = H24 >= 12 ? "PM" : "AM";
+    const tokens = {
+      yyyy: String(y),
+      yy,
+      MMMM,
+      MMM,
+      MM,
+      M,
+      dd,
+      d,
+      HH,
+      hh,
+      h,
+      mm,
+      ss,
+      a: ampm
+    };
+    return pattern.replace(/yyyy|yy|MMMM|MMM|MM|M|dd|d|HH|hh|h|mm|ss|a/g, (match) => tokens[match] ?? match);
   }
 };
 
@@ -1761,16 +2001,178 @@ var ExprParser = class {
 };
 
 // ../../packages/web/packages/core/dist/utility/TemplateInterpolator.js
+var KNOWN_FILTER_NAMES = /* @__PURE__ */ new Set([
+  "currency",
+  "number",
+  "decimal",
+  "percent",
+  "relative",
+  "relativetime",
+  "countdown",
+  "date",
+  "date-short",
+  "date-long",
+  "date-time",
+  "phone",
+  "uppercase",
+  "upper",
+  "lowercase",
+  "lower",
+  "capitalize",
+  "list",
+  "display",
+  "text"
+]);
 var TemplateInterpolator = class {
   /**
+   * Cache for numeric-seconds countdown anchors per state object so a plain number
+   * of seconds (e.g. `300`) counts down from first observation rather than reading as 1970.
+   */
+  static countdownAnchors = /* @__PURE__ */ new WeakMap();
+  /**
    * Interpolates expressions inside {{ ... }} within a text string.
+   * Uses a balanced scanner so expressions containing `}` (e.g. object literals)
+   * or trailing style blocks (`{{ expr }{.bold}`) are matched accurately.
    */
   static interpolate(text, state) {
     if (!text || !text.includes("{{"))
       return text;
-    return text.replace(/\{\{([^}]+)\}\}/g, (_, rawExpr) => {
-      return this.evaluateExpression(rawExpr.trim(), state);
-    });
+    let result = "";
+    let i = 0;
+    const len = text.length;
+    while (i < len) {
+      const start = text.indexOf("{{", i);
+      if (start === -1) {
+        result += text.slice(i);
+        break;
+      }
+      result += text.slice(i, start);
+      let cursor = start + 2;
+      let braceDepth = 0;
+      let inQuote = null;
+      let endIdx = -1;
+      while (cursor < len) {
+        const ch = text[cursor];
+        if (inQuote) {
+          if (ch === "\\" && cursor + 1 < len) {
+            cursor += 2;
+            continue;
+          }
+          if (ch === inQuote) {
+            inQuote = null;
+          }
+          cursor++;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          inQuote = ch;
+          cursor++;
+          continue;
+        }
+        if (ch === "{") {
+          braceDepth++;
+          cursor++;
+          continue;
+        }
+        if (ch === "}") {
+          if (braceDepth > 0) {
+            braceDepth--;
+            cursor++;
+            continue;
+          }
+          if (text[cursor + 1] === "}") {
+            endIdx = cursor;
+            i = cursor + 2;
+            break;
+          }
+          if (text[cursor + 1] === "{") {
+            const closeStyle = text.indexOf("}", cursor + 2);
+            if (closeStyle !== -1) {
+              endIdx = cursor;
+              i = text[closeStyle + 1] === "}" ? closeStyle + 2 : closeStyle + 1;
+              break;
+            }
+          }
+        }
+        cursor++;
+      }
+      if (endIdx === -1) {
+        result += text.slice(start);
+        break;
+      }
+      const rawExpr = text.slice(start + 2, endIdx).trim();
+      result += this.evaluateExpression(rawExpr, state);
+    }
+    return result;
+  }
+  /**
+   * Splits an interpolation expression on top-level `|` (ignoring `||` logical OR inside expressions,
+   * unless `||` is used as the empty-fallback format separator before a filter token).
+   */
+  static splitSegments(exprStr) {
+    const segments = [];
+    let current = "";
+    let inQuote = null;
+    let braceDepth = 0;
+    let parenDepth = 0;
+    for (let i = 0; i < exprStr.length; i++) {
+      const ch = exprStr[i];
+      if (inQuote) {
+        if (ch === "\\" && i + 1 < exprStr.length) {
+          current += ch + exprStr[++i];
+          continue;
+        }
+        if (ch === inQuote)
+          inQuote = null;
+        current += ch;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        inQuote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === "{" || ch === "[")
+        braceDepth++;
+      else if (ch === "}" || ch === "]")
+        braceDepth = Math.max(0, braceDepth - 1);
+      else if (ch === "(")
+        parenDepth++;
+      else if (ch === ")")
+        parenDepth = Math.max(0, parenDepth - 1);
+      if (ch === "|" && braceDepth === 0 && parenDepth === 0) {
+        if (exprStr[i + 1] === "|") {
+          const rest = exprStr.slice(i + 2).trim();
+          const firstFilterCand = rest.split("|")[0].trim();
+          if (this.isKnownFilter(firstFilterCand)) {
+            segments.push(current.trim());
+            segments.push("");
+            current = "";
+            i++;
+            continue;
+          }
+          current += "||";
+          i++;
+          continue;
+        }
+        segments.push(current.trim());
+        current = "";
+        continue;
+      }
+      current += ch;
+    }
+    segments.push(current.trim());
+    return segments;
+  }
+  static isKnownFilter(filterStr) {
+    if (!filterStr)
+      return false;
+    const trimmed = filterStr.trim();
+    if (trimmed.includes("#"))
+      return true;
+    const colonIdx = trimmed.indexOf(":");
+    const name = (colonIdx !== -1 ? trimmed.slice(0, colonIdx) : trimmed).trim().toLowerCase();
+    return KNOWN_FILTER_NAMES.has(name);
   }
   /**
    * Evaluates an inner expression with optional pipes/filters and arithmetic:
@@ -1779,7 +2181,7 @@ var TemplateInterpolator = class {
    * e.g. "lastSync | relativeTime"
    */
   static evaluateExpression(exprStr, state) {
-    const parts = exprStr.split("|").map((p) => p.trim());
+    const parts = this.splitSegments(exprStr);
     const mainExpr = parts[0];
     const filters = parts.slice(1);
     let val = ExpressionEvaluator.evaluate(mainExpr, state);
@@ -1787,7 +2189,9 @@ var TemplateInterpolator = class {
       val = void 0;
     }
     for (const filter of filters) {
-      val = this.applyFilter(val, filter);
+      if (filter === "")
+        continue;
+      val = this.applyFilter(val, filter, mainExpr, state);
     }
     if (val === void 0 || val === null) {
       return "";
@@ -1795,98 +2199,130 @@ var TemplateInterpolator = class {
     if (Array.isArray(val)) {
       return `[${val.join(",")}]`;
     }
+    if (typeof val === "object") {
+      try {
+        return JSON.stringify(val);
+      } catch {
+        return String(val);
+      }
+    }
     return String(val);
-  }
-  /**
-   * Evaluates simple arithmetic: price * qty, a + b, count - 1
-   */
-  static evaluateArithmetic(expr, state) {
-    const trimmed = expr.trim();
-    const mathMatch = trimmed.match(/^([\w.]+)\s*([\+\-\*\/])\s*([\w.]+|\d+(?:\.\d+)?)$/);
-    if (mathMatch) {
-      const leftKey = mathMatch[1];
-      const op = mathMatch[2];
-      const rightKeyOrNum = mathMatch[3];
-      let leftVal = resolveVariablePath(state, leftKey);
-      if (leftVal === void 0 && !isNaN(Number(leftKey))) {
-        leftVal = Number(leftKey);
-      }
-      const numLeft = Number(leftVal);
-      let rightVal = resolveVariablePath(state, rightKeyOrNum);
-      if (rightVal === void 0 && !isNaN(Number(rightKeyOrNum))) {
-        rightVal = Number(rightKeyOrNum);
-      }
-      const numRight = Number(rightVal);
-      if (!isNaN(numLeft) && !isNaN(numRight)) {
-        switch (op) {
-          case "+":
-            return numLeft + numRight;
-          case "-":
-            return numLeft - numRight;
-          case "*":
-            return numLeft * numRight;
-          case "/":
-            return numRight !== 0 ? numLeft / numRight : 0;
-        }
-      }
-    }
-    const resolved = resolveVariablePath(state, trimmed);
-    if (resolved !== void 0)
-      return resolved;
-    if (!isNaN(Number(trimmed)) && trimmed !== "") {
-      return Number(trimmed);
-    }
-    if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
-      return trimmed.slice(1, -1);
-    }
-    return void 0;
   }
   /**
    * Applies formatting filters. If the filter is not a known function name,
    * it is treated as a default fallback value (e.g. `{{user.name | Guest}}`).
    */
-  static applyFilter(val, filterStr) {
-    const [name, ...args] = filterStr.split(":").map((s) => s.trim());
-    const lower = name.toLowerCase();
+  static applyFilter(val, filterStr, exprKey, state) {
+    const trimmedFilter = filterStr.trim();
     const isValEmpty = val === void 0 || val === null || val === "";
+    if (trimmedFilter.includes("#") && !trimmedFilter.startsWith("#")) {
+      if (isValEmpty)
+        return val;
+      return this.applyHashMask(String(val), trimmedFilter);
+    }
+    if (trimmedFilter.startsWith("#") && /^#[#\-().\s]+$/.test(trimmedFilter)) {
+      if (isValEmpty)
+        return val;
+      return this.applyHashMask(String(val), trimmedFilter);
+    }
+    const colonIdx = trimmedFilter.indexOf(":");
+    const name = (colonIdx !== -1 ? trimmedFilter.slice(0, colonIdx) : trimmedFilter).trim();
+    const argStr = colonIdx !== -1 ? trimmedFilter.slice(colonIdx + 1).trim() : "";
+    const lower = name.toLowerCase();
     switch (lower) {
       case "currency": {
         const num = Number(val);
-        if (isNaN(num))
+        if (isValEmpty || isNaN(num))
           return val;
         let symbol = "$";
-        if (args[0] && !args[0].startsWith(".") && !args[0].includes(",")) {
-          symbol = args[0];
+        if (argStr && !argStr.startsWith(".") && !argStr.includes(",")) {
+          symbol = argStr;
         }
         return `${symbol}${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
       }
+      case "number":
+      case "decimal": {
+        const num = Number(val);
+        if (isValEmpty || isNaN(num))
+          return val;
+        if (argStr && /^\d+$/.test(argStr)) {
+          const decimals = Number(argStr);
+          return num.toLocaleString("en-US", {
+            minimumFractionDigits: decimals,
+            maximumFractionDigits: decimals
+          });
+        }
+        return num.toLocaleString("en-US");
+      }
       case "percent": {
         const num = Number(val);
-        if (isNaN(num))
+        if (isValEmpty || isNaN(num))
           return val;
-        return `${num.toFixed(1)}%`;
+        const pct = Math.abs(num) <= 1 && num !== 0 ? num * 100 : num;
+        if (Number.isInteger(pct)) {
+          return `${pct}%`;
+        }
+        return `${Number(pct.toFixed(1))}%`;
       }
+      case "phone": {
+        if (isValEmpty)
+          return val;
+        return this.formatPhone(String(val));
+      }
+      case "relative":
       case "relativetime": {
+        if (isValEmpty)
+          return val;
         const date = DateParser.parse(val);
         if (!date)
           return val;
         return this.formatRelativeTime(date);
       }
       case "countdown": {
-        const date = DateParser.parse(val);
-        if (!date)
+        if (isValEmpty)
           return val;
-        return this.formatCountdown(date);
+        const targetDate = this.resolveCountdownTarget(val, exprKey, state);
+        if (!targetDate)
+          return val;
+        return this.formatCountdown(targetDate);
       }
       case "date": {
+        if (isValEmpty)
+          return val;
         const date = DateParser.parse(val);
         if (!date)
           return val;
-        return DateParser.format(date, args[0] || "yyyy-MM-dd");
+        return DateParser.format(date, argStr || "MMM d, yyyy");
+      }
+      case "date-short": {
+        if (isValEmpty)
+          return val;
+        const date = DateParser.parse(val);
+        if (!date)
+          return val;
+        return DateParser.format(date, "M/d/yy");
+      }
+      case "date-long": {
+        if (isValEmpty)
+          return val;
+        const date = DateParser.parse(val);
+        if (!date)
+          return val;
+        return DateParser.format(date, "MMMM d, yyyy");
+      }
+      case "date-time": {
+        if (isValEmpty)
+          return val;
+        const date = DateParser.parse(val);
+        if (!date)
+          return val;
+        return DateParser.format(date, "MMM d, yyyy, h:mm a");
       }
       case "uppercase":
+      case "upper":
         return String(val ?? "").toUpperCase();
       case "lowercase":
+      case "lower":
         return String(val ?? "").toLowerCase();
       case "capitalize": {
         const str = String(val ?? "");
@@ -1895,23 +2331,101 @@ var TemplateInterpolator = class {
       case "list": {
         return Array.isArray(val) ? val.join(", ") : String(val ?? "");
       }
+      case "display":
+      case "text": {
+        if (Array.isArray(val))
+          return val.join(", ");
+        return String(val ?? "");
+      }
       default:
         if (isValEmpty) {
-          const colonMatch = filterStr.match(/:(\.[a-zA-Z]+|[a-zA-Z]+)(?:,(\.[a-zA-Z]+|[a-zA-Z]+))?$/);
+          const unquoted = trimmedFilter.replace(/^['"]|['"]$/g, "");
+          const colonMatch = unquoted.match(/:(\.[a-zA-Z]+|[a-zA-Z]+)(?:,(\.[a-zA-Z]+|[a-zA-Z]+))?$/);
           if (colonMatch) {
-            return filterStr.slice(0, colonMatch.index).trim();
+            return unquoted.slice(0, colonMatch.index).trim();
           }
-          return filterStr;
+          return unquoted;
         }
         return val;
     }
   }
+  static resolveCountdownTarget(val, exprKey, state) {
+    if (val instanceof Date)
+      return isNaN(val.getTime()) ? null : val;
+    const num = typeof val === "number" ? val : typeof val === "string" && /^\d+(\.\d+)?$/.test(val.trim()) ? Number(val.trim()) : NaN;
+    if (!isNaN(num)) {
+      if (num <= 1e8) {
+        if (state && typeof state === "object") {
+          let map = this.countdownAnchors.get(state);
+          if (!map) {
+            map = /* @__PURE__ */ new Map();
+            this.countdownAnchors.set(state, map);
+          }
+          const cacheKey = `${exprKey || "__anon__"}:${num}`;
+          let targetMs = map.get(cacheKey);
+          if (targetMs === void 0) {
+            targetMs = Date.now() + num * 1e3;
+            map.set(cacheKey, targetMs);
+          }
+          return new Date(targetMs);
+        }
+        return new Date(Date.now() + num * 1e3);
+      }
+      return DateParser.parse(num);
+    }
+    return DateParser.parse(val);
+  }
+  static formatPhone(raw) {
+    const digits = raw.replace(/\D/g, "");
+    if (digits.length === 10) {
+      return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+    }
+    if (digits.length === 11 && digits.startsWith("1")) {
+      return `+1 (${digits.slice(1, 4)}) ${digits.slice(4, 7)}-${digits.slice(7)}`;
+    }
+    return raw;
+  }
+  static applyHashMask(raw, mask) {
+    const clean = raw.replace(/[^a-zA-Z0-9]/g, "");
+    let idx = 0;
+    let out = "";
+    for (let i = 0; i < mask.length; i++) {
+      if (mask[i] === "#") {
+        if (idx < clean.length) {
+          out += clean[idx++];
+        } else {
+          break;
+        }
+      } else {
+        if (idx < clean.length) {
+          out += mask[i];
+        }
+      }
+    }
+    return out;
+  }
   static formatRelativeTime(date) {
     const now = Date.now();
     const diffMs = now - date.getTime();
-    const diffSec = Math.floor(diffMs / 1e3);
+    const diffSec = Math.round(diffMs / 1e3);
+    if (Math.abs(diffSec) < 5) {
+      return "just now";
+    }
+    if (diffSec < 0) {
+      const futureSec = Math.abs(diffSec);
+      if (futureSec < 60)
+        return `in ${futureSec}s`;
+      const futureMin = Math.floor(futureSec / 60);
+      if (futureMin < 60)
+        return `in ${futureMin}m`;
+      const futureHour = Math.floor(futureMin / 60);
+      if (futureHour < 24)
+        return `in ${futureHour}h`;
+      const futureDays = Math.floor(futureHour / 24);
+      return `in ${futureDays}d`;
+    }
     if (diffSec < 60)
-      return `${Math.max(1, diffSec)}s ago`;
+      return `${diffSec}s ago`;
     const diffMin = Math.floor(diffSec / 60);
     if (diffMin < 60)
       return `${diffMin}m ago`;
@@ -1926,9 +2440,13 @@ var TemplateInterpolator = class {
     const diffMs = targetDate.getTime() - now;
     if (diffMs <= 0)
       return "00:00";
-    const totalSec = Math.floor(diffMs / 1e3);
-    const m = Math.floor(totalSec / 60);
+    const totalSec = Math.ceil(diffMs / 1e3);
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor(totalSec % 3600 / 60);
     const s = totalSec % 60;
+    if (h > 0) {
+      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
     return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   }
 };
@@ -1969,6 +2487,7 @@ var MarkdownPanelHandler = class {
                 this.activePanel.title = val;
               } else if (key === "displayMode" || key === "type") {
                 this.activePanel.type = val;
+                this.activePanel.displayMode = val;
                 this.activePanel.attributes["displayMode"] = val;
               } else {
                 this.activePanel.attributes[key] = val;
@@ -2031,7 +2550,7 @@ var MarkdownPanelHandler = class {
       context.closeImplicitBlocks();
       const content = trimmed.slice(3).trim();
       const parts = content.split(/\s+/);
-      const idOrType = parts[0] || `panel_${Math.random().toString(36).slice(2, 8)}`;
+      const idOrType = parts[0] || nextDeterministicId("panel");
       const title = parts.slice(1).join(" ").replace(/^['"]|['"]$/g, "");
       this.activePanel = {
         id: idOrType,
@@ -2050,6 +2569,11 @@ var MarkdownPanelHandler = class {
       return true;
     }
     return false;
+  }
+  finalize(context) {
+    if (this.activePanel) {
+      this.handle(">>>", context);
+    }
   }
   reset() {
     this.activePanel = null;
@@ -2102,6 +2626,11 @@ var LoopHandler = class {
       return true;
     }
     return false;
+  }
+  finalize(context) {
+    while (this.loopStack.length > 0) {
+      this.handle("~~~", context);
+    }
   }
   reset() {
     this.loopStack = [];
@@ -2209,6 +2738,11 @@ var DataVariableHandler = class {
     this.buffer = [];
     this.openParens = 0;
   }
+  finalize(context) {
+    if (this.activeKey) {
+      this.commitVariable(context);
+    }
+  }
   reset() {
     this.activeKey = null;
     this.buffer = [];
@@ -2225,10 +2759,25 @@ var RuleDefinitionHandler = class {
   }
   handle(line, context) {
     const trimmed = line.trim().slice(3).trim();
+    if (!trimmed)
+      return false;
+    const arrowIdx = trimmed.indexOf("->");
     const colonIdx = trimmed.indexOf(":");
-    if (colonIdx !== -1) {
-      const field = trimmed.slice(0, colonIdx).trim();
-      const rule = trimmed.slice(colonIdx + 1).trim();
+    let field = "";
+    let rule = "";
+    if (colonIdx !== -1 && (arrowIdx === -1 || colonIdx < arrowIdx)) {
+      field = trimmed.slice(0, colonIdx).trim();
+      rule = trimmed.slice(colonIdx + 1).trim();
+    } else if (arrowIdx !== -1) {
+      const exprPart = trimmed.slice(0, arrowIdx).trim();
+      const fnMatch = exprPart.match(/^!?\s*(?:empty|length|matches)\s*\(\s*([a-zA-Z0-9_.\-]+)\s*[),]/);
+      const idMatch = exprPart.match(/^([a-zA-Z_][a-zA-Z0-9_.\-]*)/);
+      field = (fnMatch?.[1] || idMatch?.[1] || "__doc__").trim();
+      rule = trimmed;
+    } else {
+      return false;
+    }
+    if (field && rule) {
       const existing = context.getVariable("__rules__") || {};
       if (!existing[field])
         existing[field] = [];
@@ -2237,6 +2786,151 @@ var RuleDefinitionHandler = class {
       return true;
     }
     return false;
+  }
+};
+
+// ../../packages/web/packages/core/dist/parser/handlers/MediaHandler.js
+var MediaHandler = class {
+  priority = 6;
+  name = "MediaHandler";
+  inMediaBlock = false;
+  currentKind = "video";
+  currentUrl = "";
+  currentTitle = "";
+  currentAttributes = {};
+  canHandle(line, _context) {
+    const trimmed = line.trim();
+    if (this.inMediaBlock)
+      return true;
+    if (!trimmed.startsWith(":::"))
+      return false;
+    const after = trimmed.slice(3).trim().toLowerCase();
+    return after.startsWith("video") || after.startsWith("audio") || after.startsWith("embed");
+  }
+  handle(line, context) {
+    const trimmed = line.trim();
+    if (this.inMediaBlock) {
+      if (trimmed === ":::") {
+        this.emitMedia(context);
+        this.inMediaBlock = false;
+        return true;
+      }
+      if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("/")) {
+        this.currentUrl = trimmed;
+        return true;
+      }
+      const colonIdx = trimmed.indexOf(":");
+      if (colonIdx !== -1) {
+        const key = trimmed.slice(0, colonIdx).trim().toLowerCase();
+        const rawVal = trimmed.slice(colonIdx + 1).trim();
+        const cleanVal = rawVal.replace(/^["']|["']$/g, "");
+        if (key === "title" || key === "caption") {
+          this.currentTitle = cleanVal;
+        } else if (key === "url" || key === "src") {
+          this.currentUrl = cleanVal;
+        } else if (key === "http" || key === "https") {
+          this.currentUrl = trimmed;
+        } else {
+          this.currentAttributes[key] = cleanVal;
+        }
+        return true;
+      }
+      const lower2 = trimmed.toLowerCase();
+      if (lower2 === "loop" || lower2 === "autoplay" || lower2 === "muted" || lower2 === "controls") {
+        this.currentAttributes[lower2] = "true";
+      } else if (!this.currentTitle && trimmed) {
+        this.currentTitle = trimmed;
+      }
+      return true;
+    }
+    if (!trimmed.startsWith(":::"))
+      return false;
+    const after = trimmed.slice(3).trim();
+    const lower = after.toLowerCase();
+    let kind = "video";
+    let prefixLen = 5;
+    if (lower.startsWith("video")) {
+      kind = "video";
+      prefixLen = 5;
+    } else if (lower.startsWith("audio")) {
+      kind = "audio";
+      prefixLen = 5;
+    } else if (lower.startsWith("embed")) {
+      kind = "embed";
+      prefixLen = 5;
+    } else {
+      return false;
+    }
+    let remainder = after.slice(prefixLen).trim();
+    let isSingleLine = false;
+    if (remainder.endsWith(":::")) {
+      remainder = remainder.slice(0, -3).trim();
+      isSingleLine = true;
+    }
+    const attributes = this.parseAttributes(remainder);
+    let url = attributes["src"] || attributes["url"] || "";
+    let title = attributes["title"] || attributes["caption"] || "";
+    if (!url && remainder) {
+      const tokens = remainder.split(/\s+/).filter(Boolean);
+      const first = tokens[0];
+      if (first && !first.includes("=")) {
+        url = first.replace(/^["']|["']$/g, "");
+      }
+    }
+    if (isSingleLine) {
+      context.closeImplicitBlocks();
+      this.emitMediaTag(context, kind, url, title, attributes);
+      return true;
+    }
+    context.closeImplicitBlocks();
+    this.inMediaBlock = true;
+    this.currentKind = kind;
+    this.currentUrl = url;
+    this.currentTitle = title;
+    this.currentAttributes = attributes;
+    return true;
+  }
+  isOpen() {
+    return this.inMediaBlock;
+  }
+  close(context) {
+    if (this.inMediaBlock) {
+      this.emitMedia(context);
+      this.inMediaBlock = false;
+    }
+    return [];
+  }
+  emitMedia(context) {
+    this.emitMediaTag(context, this.currentKind, this.currentUrl, this.currentTitle, this.currentAttributes);
+  }
+  emitMediaTag(context, kind, url, title, attributes) {
+    const mediaAttrs = {
+      mediaType: kind,
+      url,
+      alt: title,
+      ...attributes
+    };
+    context.emitTag({
+      name: "media",
+      isStart: true,
+      attributes: mediaAttrs
+    });
+    context.emitTag({
+      name: "media",
+      isStart: false,
+      attributes: mediaAttrs
+    });
+  }
+  parseAttributes(raw) {
+    const attrs = {};
+    const regex = /(\w[\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+    let match;
+    while ((match = regex.exec(raw)) !== null) {
+      const key = match[1].toLowerCase();
+      const val = match[2] ?? match[3] ?? match[4] ?? "";
+      attrs[key] = val;
+    }
+    return attrs;
   }
 };
 
@@ -2263,7 +2957,7 @@ var MarkdownInputHandler = class {
           this.activeInput.notes = this.notesBuffer.join("\n").trim();
         }
         const input = {
-          id: this.activeInput.id || `input_${Math.random().toString(36).slice(2, 8)}`,
+          id: this.activeInput.id || nextDeterministicId("input"),
           typeOf: this.activeInput.typeOf || "text",
           label: this.activeInput.label || this.activeInput.id || "",
           placeholder: this.activeInput.placeholder,
@@ -2312,13 +3006,25 @@ var MarkdownInputHandler = class {
         const value = trimmed.slice(colonIdx + 1).trim();
         if (key === "label")
           this.activeInput.label = value.replace(/^['"]|['"]$/g, "");
-        else if (key === "widget" || key === "typeOf")
-          this.activeInput.typeOf = MarkdownInputParser.inferTypeOf(value);
-        else if (key === "type") {
+        else if (key === "widget" || key === "typeOf") {
+          const lowerVal = value.toLowerCase().trim();
+          if (lowerVal === "email")
+            this.activeInput.typeOf = "email";
+          else if (lowerVal === "phone" || lowerVal === "tel")
+            this.activeInput.typeOf = "phone";
+          else
+            this.activeInput.typeOf = MarkdownInputParser.inferTypeOf(value);
+        } else if (key === "type") {
           if (!this.activeInput.attributes)
             this.activeInput.attributes = {};
           this.activeInput.attributes.type = value;
-          this.activeInput.typeOf = MarkdownInputParser.inferTypeOf(value);
+          const lowerVal = value.toLowerCase().trim();
+          if (lowerVal === "email")
+            this.activeInput.typeOf = "email";
+          else if (lowerVal === "phone" || lowerVal === "tel")
+            this.activeInput.typeOf = "phone";
+          else
+            this.activeInput.typeOf = MarkdownInputParser.inferTypeOf(value);
         } else if (key === "placeholder")
           this.activeInput.placeholder = value.replace(/^['"]|['"]$/g, "");
         else if (key === "default" || key === "defaultValue")
@@ -2413,6 +3119,11 @@ var MarkdownInputHandler = class {
     }
     return false;
   }
+  finalize(context) {
+    if (this.activeInput) {
+      this.handle("???", context);
+    }
+  }
   reset() {
     this.activeInput = null;
     this.inNotes = false;
@@ -2451,7 +3162,13 @@ var AccordionHandler = class {
         context.emitTag({
           name: "accordion",
           isStart: false,
-          attributes: { id: acc.id, title: acc.title, style: acc.style, open: acc.isOpen ? "true" : "false" }
+          attributes: {
+            id: acc.id,
+            title: acc.title,
+            style: acc.style,
+            accordionStyle: acc.accordionStyle,
+            open: acc.isOpen ? "true" : "false"
+          }
         });
         return true;
       }
@@ -2465,7 +3182,13 @@ var AccordionHandler = class {
         context.emitTag({
           name: "accordion",
           isStart: false,
-          attributes: { id: prev.id, title: prev.title, style: prev.style, open: prev.isOpen ? "true" : "false" }
+          attributes: {
+            id: prev.id,
+            title: prev.title,
+            style: prev.style,
+            accordionStyle: prev.accordionStyle,
+            open: prev.isOpen ? "true" : "false"
+          }
         });
       }
       context.closeImplicitBlocks();
@@ -2480,12 +3203,13 @@ var AccordionHandler = class {
         title = cleanRest.slice(colonIdx + 1).trim().replace(/^['"]|['"]$/g, "");
       }
       if (!id) {
-        id = `acc_${Math.random().toString(36).slice(2, 8)}`;
+        id = nextDeterministicId("acc");
       }
       this.currentAccordion = {
         id,
         title,
         style: "chevron",
+        accordionStyle: "chevron",
         isOpen,
         inZone: "propertyOrDefault"
       };
@@ -2496,6 +3220,7 @@ var AccordionHandler = class {
           id,
           title,
           style: "chevron",
+          accordionStyle: "chevron",
           open: isOpen ? "true" : "false"
         }
       });
@@ -2503,7 +3228,9 @@ var AccordionHandler = class {
     }
     if (this.currentAccordion && this.currentAccordion.inZone === "propertyOrDefault") {
       if (trimmed.startsWith("style:")) {
-        this.currentAccordion.style = trimmed.slice(6).trim();
+        const rawStyle = trimmed.slice(6).trim();
+        this.currentAccordion.style = rawStyle;
+        this.currentAccordion.accordionStyle = rawStyle.toLowerCase() === "showmore" ? "showMore" : rawStyle;
         return true;
       }
       if (trimmed === "---") {
@@ -2522,6 +3249,11 @@ var AccordionHandler = class {
       return true;
     }
     return false;
+  }
+  finalize(context) {
+    if (this.currentAccordion) {
+      this.handle("^^^", context);
+    }
   }
   reset() {
     this.currentAccordion = null;
@@ -2550,6 +3282,12 @@ var ConditionalHandler = class {
           return true;
         if (/^announce:\s*/i.test(trimmed))
           return true;
+        if (/^transition:\s*/i.test(trimmed))
+          return true;
+        if (trimmed === "---")
+          return true;
+        if (/^\[(?:after:\s*)?[\d.]+\s*(?:s|ms)\s*->\s*[\w.]+\]$/i.test(trimmed))
+          return true;
       }
     }
     return false;
@@ -2570,36 +3308,99 @@ var ConditionalHandler = class {
       return false;
     }
     if (trimmed.startsWith("|||")) {
-      context.closeImplicitBlocks();
-      const content = trimmed.slice(3).trim();
-      const isSwitch = content.startsWith("switch ") || content.startsWith("switch:");
-      const condition = isSwitch ? content.replace(/^switch:?\s*/, "").trim() : content;
-      this.conditionalStack.push({
-        condition,
-        isSwitch,
-        inElse: false
-      });
-      context.emitTag({
-        name: "conditional",
-        isStart: true,
-        attributes: { condition, isSwitch, switchVariable: isSwitch ? condition : void 0 }
-      });
-      return true;
+      let content = trimmed.slice(3).trim();
+      const isBranchLine = this.conditionalStack.length > 0 && /^(?:case|default|else:?)\s*$/i.test(content);
+      if (!isBranchLine) {
+        context.closeImplicitBlocks();
+        if (/^(?:else\s+if|elif)\s+/i.test(content)) {
+          content = content.replace(/^(?:else\s+if|elif)\s+/i, "").trim();
+          if (this.conditionalStack.length > 0 && !this.conditionalStack[this.conditionalStack.length - 1].isSwitch) {
+            const prev = this.conditionalStack.pop();
+            context.emitTag({
+              name: "conditional",
+              isStart: false,
+              attributes: { condition: prev.condition, isSwitch: false }
+            });
+          }
+        } else if (this.conditionalStack.length > 0 && !this.conditionalStack[this.conditionalStack.length - 1].isSwitch && !this.conditionalStack[this.conditionalStack.length - 1].inElse && this.isSameVariableEqualityChain(this.conditionalStack[this.conditionalStack.length - 1].condition, content)) {
+          const prev = this.conditionalStack.pop();
+          context.emitTag({
+            name: "conditional",
+            isStart: false,
+            attributes: { condition: prev.condition, isSwitch: false }
+          });
+        }
+        const isSwitch = content.startsWith("switch ") || content.startsWith("switch:");
+        let condition = isSwitch ? content.replace(/^switch:?\s*/, "").trim() : content;
+        let inlineAnnounce;
+        if (!isSwitch) {
+          const bracketMatch = condition.match(/\[announce:\s*["']?([^"'\],]+)["']?\]/i);
+          if (bracketMatch) {
+            inlineAnnounce = bracketMatch[1].trim();
+            condition = condition.replace(/\[announce:\s*["']?[^"'\],]+["']?\]/i, "").trim();
+          }
+        }
+        this.conditionalStack.push({
+          condition,
+          isSwitch,
+          inElse: false
+        });
+        context.emitTag({
+          name: "conditional",
+          isStart: true,
+          attributes: { condition, isSwitch, switchVariable: isSwitch ? condition : void 0, announce: inlineAnnounce }
+        });
+        return true;
+      }
     }
     if (this.conditionalStack.length > 0) {
       const top = this.conditionalStack[this.conditionalStack.length - 1];
-      if (top.isSwitch && /^case\b/i.test(trimmed)) {
+      const branchTrimmed = trimmed.startsWith("|||") ? trimmed.slice(3).trim() : trimmed;
+      if (!top.isSwitch && /^announce:\s*/i.test(branchTrimmed)) {
+        const rawAnnounce = branchTrimmed.replace(/^announce:\s*/i, "").trim();
+        const announceVal = rawAnnounce.replace(/^['"]|['"]$/g, "");
+        context.emitTag({
+          name: "conditional",
+          isStart: true,
+          attributes: {
+            isBranchAttr: true,
+            announce: announceVal
+          }
+        });
+        return true;
+      }
+      if (top.isSwitch && branchTrimmed === "---") {
+        return true;
+      }
+      if (top.isSwitch && /^transition:\s*/i.test(branchTrimmed)) {
+        return true;
+      }
+      if (top.isSwitch) {
+        const bracketAfterMatch = branchTrimmed.match(/^\[(?:after:\s*)?([\d.]+\s*(?:s|ms)\s*->\s*[\w.]+)\]$/i);
+        if (bracketAfterMatch) {
+          context.emitTag({
+            name: "conditional",
+            isStart: true,
+            attributes: {
+              isBranchAttr: true,
+              after: bracketAfterMatch[1].trim()
+            }
+          });
+          return true;
+        }
+      }
+      if (top.isSwitch && /^case\b/i.test(branchTrimmed)) {
         context.closeImplicitBlocks();
-        const caseMatch = trimmed.match(/^case\s+([^:\[]+)(?:\[(.*?)\])?(?::)?$/i);
-        let caseVal = caseMatch ? caseMatch[1].trim().replace(/^['"]|['"]$/g, "") : trimmed.slice(4).trim().replace(/:$/, "");
+        const caseMatch = branchTrimmed.match(/^case:?\s+([^:\[]+)(?:\[(.*?)\])?(?::)?$/i);
+        let caseVal = caseMatch ? caseMatch[1].trim().replace(/^['"]|['"]$/g, "") : branchTrimmed.replace(/^case:?\s*/i, "").trim().replace(/:$/, "");
         let afterAttr;
         let announceAttr;
         if (caseMatch && caseMatch[2]) {
           const attrStr = caseMatch[2];
-          const afterM = attrStr.match(/after:\s*([^\],]+)/);
+          const afterM = attrStr.match(/after:\s*([^\],]+)/i) || attrStr.match(/([\d.]+\s*(?:s|ms)\s*->\s*[\w.]+)/i);
           if (afterM)
             afterAttr = afterM[1].trim();
-          const annM = attrStr.match(/announce:\s*["']?([^"'\],]+)["']?/);
+          const annM = attrStr.match(/announce:\s*["']?([^"'\],]+)["']?/i);
           if (annM)
             announceAttr = annM[1].trim();
         }
@@ -2616,8 +3417,8 @@ var ConditionalHandler = class {
         });
         return true;
       }
-      if (top.isSwitch && /^after:\s*/i.test(trimmed)) {
-        const afterVal = trimmed.replace(/^after:\s*/i, "").trim();
+      if (top.isSwitch && /^after:\s*/i.test(branchTrimmed)) {
+        const afterVal = branchTrimmed.replace(/^after:\s*/i, "").trim();
         context.emitTag({
           name: "conditional",
           isStart: true,
@@ -2628,8 +3429,8 @@ var ConditionalHandler = class {
         });
         return true;
       }
-      if (top.isSwitch && /^announce:\s*/i.test(trimmed)) {
-        const rawAnnounce = trimmed.replace(/^announce:\s*/i, "").trim();
+      if (top.isSwitch && /^announce:\s*/i.test(branchTrimmed)) {
+        const rawAnnounce = branchTrimmed.replace(/^announce:\s*/i, "").trim();
         const announceVal = rawAnnounce.replace(/^['"]|['"]$/g, "");
         context.emitTag({
           name: "conditional",
@@ -2641,7 +3442,7 @@ var ConditionalHandler = class {
         });
         return true;
       }
-      if (top.isSwitch && /^default:?$/i.test(trimmed)) {
+      if (top.isSwitch && /^default:?$/i.test(branchTrimmed)) {
         context.closeImplicitBlocks();
         context.emitTag({
           name: "conditional",
@@ -2653,7 +3454,7 @@ var ConditionalHandler = class {
         });
         return true;
       }
-      if (!top.isSwitch && (trimmed === "else:" || trimmed === "else")) {
+      if (!top.isSwitch && (branchTrimmed === "else:" || branchTrimmed === "else")) {
         if (!top.inElse) {
           context.closeImplicitBlocks();
           top.inElse = true;
@@ -2668,8 +3469,31 @@ var ConditionalHandler = class {
     }
     return false;
   }
+  finalize(context) {
+    while (this.conditionalStack.length > 0) {
+      this.handle("|||", context);
+    }
+  }
   reset() {
     this.conditionalStack = [];
+  }
+  isSameVariableEqualityChain(prevExpr, nextExpr) {
+    if (prevExpr.includes("{{") || nextExpr.includes("{{"))
+      return false;
+    const v1 = this.extractEqualityVariable(prevExpr);
+    const v2 = this.extractEqualityVariable(nextExpr);
+    return !!v1 && v1 === v2;
+  }
+  extractEqualityVariable(expr) {
+    const eqIdx = expr.indexOf("==");
+    if (eqIdx < 0)
+      return null;
+    let lhs = expr.slice(0, eqIdx).trim();
+    if (lhs.startsWith("@"))
+      lhs = lhs.slice(1).trim();
+    if (!lhs || !/^[\w.]+$/.test(lhs))
+      return null;
+    return lhs;
   }
 };
 
@@ -2739,7 +3563,7 @@ var ActionHandler = class {
     }
     if (trimmed.startsWith("!!!")) {
       context.closeImplicitBlocks();
-      this.actionId = trimmed.slice(3).trim() || `action_${Math.random().toString(36).slice(2, 8)}`;
+      this.actionId = trimmed.slice(3).trim() || nextDeterministicId("action");
       this.inAction = true;
       this.inContent = false;
       this.triggerRaw = "";
@@ -2755,6 +3579,11 @@ var ActionHandler = class {
     }
     return false;
   }
+  finalize(context) {
+    if (this.inAction) {
+      this.handle("!!!", context);
+    }
+  }
   reset() {
     this.inAction = false;
     this.inContent = false;
@@ -2768,7 +3597,7 @@ var ActionHandler = class {
 
 // ../../packages/web/packages/core/dist/parser/handlers/CodeBlockHandler.js
 var CodeBlockHandler = class {
-  priority = 9;
+  priority = 1;
   name = "CodeBlockHandler";
   inCode = false;
   language = "";
@@ -2809,6 +3638,11 @@ var CodeBlockHandler = class {
       return true;
     }
     return false;
+  }
+  finalize(context) {
+    if (this.inCode) {
+      this.handle("```", context);
+    }
   }
   reset() {
     this.inCode = false;
@@ -2894,42 +3728,50 @@ var GroupHandler = class {
   }
   handle(line, context) {
     const trimmed = line.trim();
-    if (trimmed === ":::" && this.groupStack.length > 0) {
-      context.closeImplicitBlocks();
-      const top = this.groupStack.pop();
-      const headerAttrs = this.parseHeaderAttributes(top.headerLines);
-      if (headerAttrs.style) {
-        top.group.style = headerAttrs.style;
-        top.group.compoundStyles = headerAttrs.style.split("+");
-      }
-      top.group.attributes = { ...top.group.attributes, ...headerAttrs };
-      context.emitTag({
-        name: "group",
-        isStart: false,
-        group: top.group,
-        text: top.bodyLines.join("\n"),
-        attributes: {
-          id: top.group.id,
-          style: top.group.style,
-          compoundStyles: top.group.compoundStyles,
-          ...top.group.attributes
+    if (trimmed === ":::") {
+      if (this.groupStack.length > 0) {
+        context.closeImplicitBlocks();
+        const top = this.groupStack.pop();
+        const headerAttrs = this.parseHeaderAttributes(top.headerLines);
+        if (headerAttrs.style) {
+          if (!top.group.id || top.group.id.startsWith("group_") || top.group.id.startsWith("group-")) {
+            top.group.id = top.group.style;
+          }
+          top.group.style = headerAttrs.style;
+          top.group.compoundStyles = headerAttrs.style.split(/[+,]/).map((s) => s.trim()).filter(Boolean);
         }
-      });
+        if (headerAttrs.id) {
+          top.group.id = headerAttrs.id;
+        }
+        top.group.attributes = { ...top.group.attributes, ...headerAttrs };
+        context.emitTag({
+          name: "group",
+          isStart: false,
+          group: top.group,
+          text: top.bodyLines.join("\n"),
+          attributes: {
+            id: top.group.id,
+            style: top.group.style,
+            compoundStyles: top.group.compoundStyles,
+            ...top.group.attributes
+          }
+        });
+      }
       return true;
     }
     if (trimmed.startsWith(":::")) {
       context.closeImplicitBlocks();
       const parsed = MarkdownGroupHelper.parseFence(trimmed);
       if (parsed.singleLineContent) {
-        const cells = parsed.singleLineContent.split("|").map((c) => c.trim()).filter(Boolean);
+        const cells = MarkdownGroupHelper.splitSingleLineCells(parsed.singleLineContent).map((c) => c.trim()).filter(Boolean);
         const firstCell = cells[0];
         const firstParts = firstCell.split(/\s+/);
         const style = firstParts[0];
         cells[0] = firstParts.slice(1).join(" ");
         const singleGroup = {
-          id: `group_${Math.random().toString(36).slice(2, 8)}`,
+          id: nextDeterministicId("group"),
           style,
-          compoundStyles: style.split("+"),
+          compoundStyles: style.split(/[+,]/).map((s) => s.trim()).filter(Boolean),
           attributes: {},
           isSingleLine: true,
           singleLineCells: cells
@@ -3002,6 +3844,11 @@ var GroupHandler = class {
       }
     }
     return attrs;
+  }
+  finalize(context) {
+    while (this.groupStack.length > 0) {
+      this.handle(":::", context);
+    }
   }
   reset() {
     this.groupStack = [];
@@ -3090,7 +3937,7 @@ var TableRowHandler = class {
       }
       return false;
     }
-    const rawCells = trimmed.slice(1, -1).split("|").map((c) => c.trim());
+    const rawCells = this.splitCells(trimmed.slice(1, -1));
     const isSeparator = rawCells.every((c) => /^:?-+:?$/.test(c));
     if (isSeparator) {
       this.alignments = rawCells.map((c) => {
@@ -3154,6 +4001,56 @@ var TableRowHandler = class {
       isStart: false,
       attributes: { isHeader }
     });
+  }
+  splitCells(rowStr) {
+    const cells = [];
+    let current = "";
+    let inCode = false;
+    let codeTickCount = 0;
+    let escaped = false;
+    for (let i = 0; i < rowStr.length; i++) {
+      const ch = rowStr[i];
+      if (escaped) {
+        if (ch === "|") {
+          current += "|";
+        } else {
+          current += "\\" + ch;
+        }
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === "`") {
+        let count = 1;
+        while (i + 1 < rowStr.length && rowStr[i + 1] === "`") {
+          count++;
+          i++;
+        }
+        const ticks = "`".repeat(count);
+        current += ticks;
+        if (!inCode) {
+          inCode = true;
+          codeTickCount = count;
+        } else if (codeTickCount === count) {
+          inCode = false;
+          codeTickCount = 0;
+        }
+        continue;
+      }
+      if (ch === "|" && !inCode) {
+        cells.push(current.trim());
+        current = "";
+        continue;
+      }
+      current += ch;
+    }
+    if (escaped)
+      current += "\\";
+    cells.push(current.trim());
+    return cells;
   }
   isOpen() {
     return this.inTable;
@@ -3247,18 +4144,24 @@ var HeaderHandler = class {
     const match = trimmed.match(/^(#{1,6})\s+(.*)$/);
     if (match) {
       const level = match[1].length;
-      const text = match[2];
+      let text = match[2];
+      let customClass;
+      const classMatch = text.match(/^(.*?)\s*\{(?:\.([a-zA-Z0-9_-]+)|class=["']?([^"']+)["']?)\}\s*$/);
+      if (classMatch) {
+        text = classMatch[1].trim();
+        customClass = classMatch[2] || classMatch[3];
+      }
       context.emitTag({
         name: "heading",
         isStart: true,
         text,
-        attributes: { level }
+        attributes: { level, ...customClass ? { customClass } : {} }
       });
       context.emitTag({
         name: "heading",
         isStart: false,
         text,
-        attributes: { level }
+        attributes: { level, ...customClass ? { customClass } : {} }
       });
       return true;
     }
@@ -3386,10 +4289,11 @@ var ActionLinkHandler = class {
           const attrStr = linkMatch[3] || "";
           const trigger = MarkdownActionHelper.parseTrigger(url);
           const { style, icon, attributes } = MarkdownActionHelper.parseStyleAttributes(attrStr);
+          const meaningfulId = attributes.id || (trigger.payload && trigger.payload !== "none" && !trigger.payload.includes(" ") && !trigger.payload.includes("=") && !trigger.payload.includes("{") ? trigger.payload.replace(/[^\w-]/g, "_") : void 0) || (label ? label.trim().toLowerCase().replace(/[^\w]+/g, "_").replace(/^_+|_+$/g, "") : void 0) || nextDeterministicId("action");
           elements.push({
             type: "action",
             action: {
-              id: `action_${Math.random().toString(36).slice(2, 8)}`,
+              id: meaningfulId,
               label,
               trigger,
               style,
@@ -3551,23 +4455,25 @@ var MarkdownHandlerRegistry = class _MarkdownHandlerRegistry {
   }
   registerDefaults() {
     this.handlers = [
-      new MarkdownPanelHandler(),
-      // 1
-      new LoopHandler(),
-      // 2
-      new DataVariableHandler(),
-      // 3
-      new RuleDefinitionHandler(),
-      // 4
-      new MarkdownInputHandler(),
-      // 5
-      new AccordionHandler(),
-      // 6
-      new ConditionalHandler(),
-      // 7
-      new ActionHandler(),
-      // 8
       new CodeBlockHandler(),
+      // 1 (Highest: preserves all content inside ``` blocks)
+      new MarkdownPanelHandler(),
+      // 2
+      new LoopHandler(),
+      // 3
+      new DataVariableHandler(),
+      // 4
+      new RuleDefinitionHandler(),
+      // 5
+      new MediaHandler(),
+      // 6
+      new MarkdownInputHandler(),
+      // 7
+      new AccordionHandler(),
+      // 7
+      new ConditionalHandler(),
+      // 8
+      new ActionHandler(),
       // 9
       new EmptyLineHandler(),
       // 10
@@ -3655,44 +4561,48 @@ var MarkdownInlineHandler = class {
           let nextIndex = end + 2;
           let fontStyle;
           let colorName;
+          let bgColor;
+          const parseStyleParts = (styleSpec) => {
+            const parts = styleSpec.split(",").map((s) => s.trim());
+            const fontStyles = fontStyle ? [fontStyle] : [];
+            for (const part of parts) {
+              if (part.startsWith(".")) {
+                fontStyles.push(part.slice(1));
+              } else if (part.toLowerCase().startsWith("bg:")) {
+                const bg = part.slice(3).trim();
+                if (!bg.startsWith("#") && !bg.startsWith("rgb") && !bg.startsWith("hsl")) {
+                  bgColor = bg;
+                }
+              } else if (part.length > 0) {
+                if (!part.startsWith("#") && !part.startsWith("rgb") && !part.startsWith("hsl")) {
+                  colorName = part;
+                }
+              }
+            }
+            if (fontStyles.length > 0) {
+              fontStyle = fontStyles.join(" ");
+            }
+          };
           if (text[nextIndex] === "{" && text[nextIndex + 1] !== "{") {
             const endStyle = text.indexOf("}", nextIndex + 1);
             if (endStyle !== -1) {
               const styleSpec = text.slice(nextIndex + 1, endStyle);
-              const parts = styleSpec.split(",").map((s) => s.trim());
-              for (const part of parts) {
-                if (part.startsWith("."))
-                  fontStyle = part.slice(1);
-                else if (part.length > 0)
-                  colorName = part;
-              }
+              parseStyleParts(styleSpec);
               nextIndex = endStyle + 1;
             }
           }
-          if (!fontStyle && !colorName) {
+          if (!fontStyle && !colorName && !bgColor) {
             const pipeSegments = expr.split("|");
             if (pipeSegments.length >= 4) {
               const styleSpec = pipeSegments[3].trim();
-              const parts = styleSpec.split(",").map((s) => s.trim());
-              for (const part of parts) {
-                if (part.startsWith("."))
-                  fontStyle = part.slice(1);
-                else if (part.length > 0)
-                  colorName = part;
-              }
+              parseStyleParts(styleSpec);
               expr = pipeSegments.slice(0, 3).join("|");
             } else {
               const lastSeg = pipeSegments[pipeSegments.length - 1];
-              const colonMatch = lastSeg.match(/:(\.[a-zA-Z]+|[a-zA-Z]+)(?:,(\.[a-zA-Z]+|[a-zA-Z]+))?$/);
+              const colonMatch = lastSeg.match(/:(\.[a-zA-Z]+|bg:[a-zA-Z]+|[a-zA-Z]+)(?:,\s*(\.[a-zA-Z]+|bg:[a-zA-Z]+|[a-zA-Z]+))*$/);
               if (colonMatch) {
                 const styleSpec = lastSeg.slice(colonMatch.index + 1);
-                const parts = styleSpec.split(",").map((s) => s.trim());
-                for (const part of parts) {
-                  if (part.startsWith("."))
-                    fontStyle = part.slice(1);
-                  else if (part.length > 0)
-                    colorName = part;
-                }
+                parseStyleParts(styleSpec);
                 pipeSegments[pipeSegments.length - 1] = lastSeg.slice(0, colonMatch.index);
                 expr = pipeSegments.join("|");
               }
@@ -3702,7 +4612,8 @@ var MarkdownInlineHandler = class {
             type: "interpolation",
             content: expr,
             fontStyle,
-            colorName
+            colorName,
+            ...bgColor ? { bgColor } : {}
           });
           i = nextIndex;
           continue;
@@ -3712,7 +4623,7 @@ var MarkdownInlineHandler = class {
         const closeBrace = text.indexOf("}", i + 1);
         if (closeBrace !== -1) {
           const spec = text.slice(i + 1, closeBrace);
-          const isStyleSpec = spec.startsWith(".") || spec.includes(",") || /^[a-zA-Z]+$/.test(spec);
+          const isStyleSpec = spec.startsWith(".") || spec.toLowerCase().startsWith("bg:") || spec.includes(",") || /^[a-zA-Z]+$/.test(spec);
           if (isStyleSpec) {
             const closingTag = text.indexOf("{}", closeBrace + 1);
             if (closingTag !== -1) {
@@ -3721,19 +4632,32 @@ var MarkdownInlineHandler = class {
               const children = this.parse(innerText);
               let fontStyle;
               let colorName;
+              let bgColor;
               const parts = spec.split(",").map((s) => s.trim());
+              const fontStyles = [];
               for (const part of parts) {
                 if (part.startsWith(".")) {
-                  fontStyle = part.slice(1);
+                  fontStyles.push(part.slice(1));
+                } else if (part.toLowerCase().startsWith("bg:")) {
+                  const bg = part.slice(3).trim();
+                  if (!bg.startsWith("#") && !bg.startsWith("rgb") && !bg.startsWith("hsl")) {
+                    bgColor = bg;
+                  }
                 } else if (part.length > 0) {
-                  colorName = part;
+                  if (!part.startsWith("#") && !part.startsWith("rgb") && !part.startsWith("hsl")) {
+                    colorName = part;
+                  }
                 }
+              }
+              if (fontStyles.length > 0) {
+                fontStyle = fontStyles.join(" ");
               }
               spans.push({
                 type: "customStyle",
                 content: innerText,
                 fontStyle,
                 colorName,
+                ...bgColor ? { bgColor } : {},
                 children
               });
               i = closingTag + 2;
@@ -3780,7 +4704,7 @@ var MarkdownInlineHandler = class {
                 content: label,
                 url,
                 action: {
-                  id: `action_${Math.random().toString(36).slice(2, 8)}`,
+                  id: parsedAttrs.attributes.id || (label ? label.trim().toLowerCase().replace(/[^\w]+/g, "_").replace(/^_+|_+$/g, "") : "") || nextDeterministicId("action"),
                   label,
                   trigger: parsedTrigger,
                   style: parsedAttrs.style,
@@ -3965,6 +4889,8 @@ var MarkdownUIAccumulator = class {
               condBlock.currentCase.after = tag.attributes.after;
             if (tag.attributes.announce)
               condBlock.currentCase.announce = tag.attributes.announce;
+          } else if (tag.attributes.announce) {
+            condBlock.announce = tag.attributes.announce;
           }
           break;
         }
@@ -3981,7 +4907,7 @@ var MarkdownUIAccumulator = class {
       return;
     }
     const block = {
-      id: tag.attributes?.id || `${tag.name}_${Math.random().toString(36).slice(2, 8)}`,
+      id: tag.attributes?.id || nextDeterministicId(tag.name),
       kind: tag.name,
       rawText: tag.text || "",
       metric: tag.metric,
@@ -4005,6 +4931,7 @@ var MarkdownUIAccumulator = class {
       isOpen: tag.attributes?.open === "true",
       isSwitch: tag.attributes?.isSwitch === true || tag.attributes?.isSwitch === "true",
       switchVariable: tag.attributes?.switchVariable,
+      announce: tag.attributes?.announce,
       switchCases: [],
       attributes: tag.attributes,
       children: [],
@@ -4042,12 +4969,19 @@ var MarkdownUIAccumulator = class {
       block.input = { ...block.input, ...tag.input };
     if (tag.panel)
       block.panel = { ...block.panel, ...tag.panel };
-    if (tag.group)
+    if (tag.group) {
       block.group = { ...block.group, ...tag.group };
+      if (tag.group.id)
+        block.id = tag.group.id;
+    }
     if (tag.action)
       block.action = { ...block.action, ...tag.action };
-    if (tag.attributes)
+    if (tag.attributes) {
       block.attributes = { ...block.attributes, ...tag.attributes };
+      if (block.kind === "accordion" && (tag.attributes.accordionStyle || tag.attributes.style)) {
+        block.accordionStyle = tag.attributes.accordionStyle || tag.attributes.style;
+      }
+    }
     if (tag.text && !block.rawText) {
       block.rawText = tag.text;
     }
@@ -4121,22 +5055,155 @@ var MarkdownSAXParser = class {
    * Streaming SAX parse: iterates through lines and emits events to delegate.
    */
   parse(markdown, delegate) {
+    resetDeterministicIds();
     this.delegate = delegate;
     this.currentLineNumber = 0;
     const rawLines = markdown.split(/\r?\n/);
+    const uncommentedLines = [];
+    let inCommentBlock = false;
+    let inCodeFence = false;
+    for (const originalLine of rawLines) {
+      let line = originalLine;
+      const rawTrimmed = line.trim();
+      if (!inCommentBlock && rawTrimmed.startsWith("```")) {
+        inCodeFence = !inCodeFence;
+        uncommentedLines.push(line);
+        continue;
+      }
+      if (inCodeFence) {
+        uncommentedLines.push(line);
+        continue;
+      }
+      let hadComment = false;
+      if (inCommentBlock) {
+        hadComment = true;
+        const endIdx = line.indexOf("-->");
+        if (endIdx === -1) {
+          continue;
+        }
+        inCommentBlock = false;
+        line = line.slice(endIdx + 3);
+      }
+      while (line.includes("<!--")) {
+        hadComment = true;
+        const startIdx = line.indexOf("<!--");
+        const endIdx = line.indexOf("-->", startIdx + 4);
+        if (endIdx !== -1) {
+          line = line.slice(0, startIdx) + line.slice(endIdx + 3);
+        } else {
+          inCommentBlock = true;
+          line = line.slice(0, startIdx);
+          break;
+        }
+      }
+      if (hadComment && line.trim() === "") {
+        continue;
+      }
+      const trimmedAfterHtml = line.trim();
+      if (trimmedAfterHtml.startsWith("//") && !trimmedAfterHtml.startsWith("///")) {
+        continue;
+      }
+      uncommentedLines.push(line);
+    }
+    let nonSpacerOpenFences = 0;
+    let closeFences = 0;
+    let scanCodeFence = false;
+    for (const l of uncommentedLines) {
+      const t = l.trim();
+      if (t.startsWith("```")) {
+        scanCodeFence = !scanCodeFence;
+        continue;
+      }
+      if (scanCodeFence)
+        continue;
+      if (t === ":::") {
+        closeFences++;
+      } else if (t.startsWith(":::") && !t.startsWith("::::")) {
+        const isPipeSingle = MarkdownGroupHelper.splitSingleLineCells(t.replace(/^:::\s*/, "")).length >= 2;
+        const isSpacer = /^:::\s*spacer\b/i.test(t);
+        if (!isPipeSingle && !isSpacer) {
+          nonSpacerOpenFences++;
+        }
+      }
+    }
     const lines = [];
-    for (const rawLine of rawLines) {
+    inCodeFence = false;
+    for (let idx = 0; idx < uncommentedLines.length; idx++) {
+      const rawLine = uncommentedLines[idx];
       const trimmed = rawLine.trim();
-      if (trimmed.startsWith(":::") && !trimmed.startsWith("::::") && trimmed.includes("|")) {
+      if (trimmed.startsWith("```")) {
+        inCodeFence = !inCodeFence;
+        lines.push(rawLine);
+        continue;
+      }
+      if (inCodeFence) {
+        lines.push(rawLine);
+        continue;
+      }
+      if (trimmed.startsWith(":::") && !trimmed.startsWith("::::") && trimmed !== ":::") {
         const parsed = MarkdownGroupHelper.parseFence(trimmed);
         if (parsed.singleLineContent) {
-          const cells = parsed.singleLineContent.split("|").map((c) => c.trim()).filter(Boolean);
-          if (cells.length > 0) {
-            const firstCell = cells[0];
-            const firstParts = firstCell.split(/\s+/);
-            const style = firstParts[0];
-            cells[0] = firstParts.slice(1).join(" ");
-            lines.push(`::: ${style}`);
+          const rawCells = MarkdownGroupHelper.splitSingleLineCells(parsed.singleLineContent);
+          if (rawCells.length >= 2) {
+            const firstCell = rawCells[0].trim();
+            const tokens = [];
+            let cur = "";
+            let inQ = null;
+            for (let ci = 0; ci < firstCell.length; ci++) {
+              const ch = firstCell[ci];
+              if ((ch === '"' || ch === "'") && (inQ === null || inQ === ch)) {
+                inQ = inQ === null ? ch : null;
+                cur += ch;
+              } else if (/\s/.test(ch) && !inQ) {
+                if (cur) {
+                  tokens.push(cur);
+                  cur = "";
+                }
+              } else {
+                cur += ch;
+              }
+            }
+            if (cur)
+              tokens.push(cur);
+            const fenceTokens = [];
+            let contentStartTokenIdx = tokens.length;
+            if (tokens.length > 0) {
+              fenceTokens.push(tokens[0]);
+              let ti = 1;
+              while (ti < tokens.length) {
+                const tok = tokens[ti];
+                if (tok === "if:" || tok === "if=" || tok === "unless:" || tok === "unless=") {
+                  fenceTokens.push(tok);
+                  ti++;
+                  while (ti < tokens.length && !tokens[ti].startsWith("#") && !tokens[ti].startsWith("*") && !tokens[ti].startsWith("[") && !/^[a-zA-Z0-9_-]+[:=]/.test(tokens[ti])) {
+                    fenceTokens.push(tokens[ti]);
+                    if (tokens[ti].endsWith('"') || tokens[ti].endsWith("'")) {
+                      ti++;
+                      break;
+                    }
+                    ti++;
+                  }
+                } else if (/^(?:if|unless)[:=]/i.test(tok)) {
+                  fenceTokens.push(tok);
+                  ti++;
+                } else if (/^[a-zA-Z0-9_-]+[:=]/.test(tok)) {
+                  fenceTokens.push(tok);
+                  if (tok.endsWith(":") && ti + 1 < tokens.length) {
+                    fenceTokens.push(tokens[++ti]);
+                  }
+                  ti++;
+                } else if (ti === 1 && /^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(tok) && (tokens.length === 2 && rawCells.length >= 3 || tokens.length > 2 && /^[a-zA-Z0-9_-]+[:=]/.test(tokens[2]))) {
+                  fenceTokens.push(tok);
+                  ti++;
+                } else {
+                  contentStartTokenIdx = ti;
+                  break;
+                }
+              }
+            }
+            rawCells[0] = tokens.slice(contentStartTokenIdx).join(" ");
+            const cells = rawCells.map((c) => c.trim()).filter(Boolean);
+            lines.push(`::: ${fenceTokens.join(" ")}`);
             for (const cell of cells) {
               if (cell.trim())
                 lines.push(cell.trim());
@@ -4144,6 +5211,24 @@ var MarkdownSAXParser = class {
             lines.push(":::");
             continue;
           }
+        }
+        if (/^:::\s*spacer(?:\s+.*)?$/i.test(trimmed)) {
+          let nextNonEmpty = "";
+          for (let j = idx + 1; j < uncommentedLines.length; j++) {
+            if (uncommentedLines[j].trim() !== "") {
+              nextNonEmpty = uncommentedLines[j].trim();
+              break;
+            }
+          }
+          const hasHeaderAttrNext = /^(?:height|size|width)\s*:/i.test(nextNonEmpty);
+          const hasExplicitCloseNext = nextNonEmpty === ":::" && closeFences > nonSpacerOpenFences;
+          lines.push(rawLine);
+          if (!hasHeaderAttrNext && !hasExplicitCloseNext) {
+            lines.push(":::");
+          } else if (hasExplicitCloseNext) {
+            closeFences--;
+          }
+          continue;
         }
       }
       lines.push(rawLine);
@@ -4190,6 +5275,9 @@ var MarkdownSAXParser = class {
       }
     }
     context.closeImplicitBlocks();
+    for (const handler of handlers) {
+      handler.finalize?.(context);
+    }
     this.delegate = null;
   }
   /**
@@ -4319,17 +5407,157 @@ var MarkdownSAXParser = class {
     }
     return diagnostics;
   }
+  /**
+   * Resilient streaming helper: scans partial markdown text and automatically
+   * appends missing closing fences (:::, |||, ~~~, ^^^, >>>, !!!, ???, ```)
+   * so that in-flight streaming LLM output can be parsed into a valid AST on every frame.
+   */
+  static balanceStreamingFences(markdown) {
+    if (!markdown || !markdown.trim())
+      return markdown;
+    const lines = markdown.split(/\r?\n/);
+    let groupDepth = 0;
+    let conditionalDepth = 0;
+    let loopDepth = 0;
+    let accordionDepth = 0;
+    let inCode = false;
+    let inAction = false;
+    let inInput = false;
+    let inPanel = false;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (line.startsWith("```")) {
+        inCode = !inCode;
+        continue;
+      }
+      if (inCode)
+        continue;
+      if (line.startsWith(":::")) {
+        if (line === ":::") {
+          if (groupDepth > 0)
+            groupDepth--;
+        } else if (!line.includes("|") && !/^:::\s*spacer\b/i.test(line)) {
+          groupDepth++;
+        }
+      } else if (line.startsWith("|||")) {
+        if (line === "|||") {
+          if (conditionalDepth > 0)
+            conditionalDepth--;
+        } else {
+          conditionalDepth++;
+        }
+      } else if (line.startsWith("~~~")) {
+        if (line === "~~~") {
+          if (loopDepth > 0)
+            loopDepth--;
+        } else {
+          loopDepth++;
+        }
+      } else if (line.startsWith(">>>")) {
+        if (line === ">>>") {
+          inPanel = false;
+        } else {
+          inPanel = true;
+        }
+      } else if (line.startsWith("^^^")) {
+        if (line === "^^^") {
+          if (accordionDepth > 0)
+            accordionDepth--;
+        } else {
+          accordionDepth++;
+        }
+      } else if (line.startsWith("!!!")) {
+        if (line === "!!!") {
+          inAction = false;
+        } else {
+          inAction = true;
+        }
+      } else if (line.startsWith("???")) {
+        if (line === "???") {
+          inInput = false;
+        } else if (!line.includes('"') && !line.includes("'") && !line.includes("=")) {
+          inInput = true;
+        }
+      }
+    }
+    let suffix = "";
+    if (inCode)
+      suffix += "\n```";
+    if (inInput)
+      suffix += "\n???";
+    if (inAction)
+      suffix += "\n!!!";
+    if (inPanel)
+      suffix += "\n>>>";
+    while (accordionDepth > 0) {
+      suffix += "\n^^^";
+      accordionDepth--;
+    }
+    while (loopDepth > 0) {
+      suffix += "\n~~~";
+      loopDepth--;
+    }
+    while (conditionalDepth > 0) {
+      suffix += "\n|||";
+      conditionalDepth--;
+    }
+    while (groupDepth > 0) {
+      suffix += "\n:::";
+      groupDepth--;
+    }
+    return suffix ? markdown + suffix : markdown;
+  }
 };
 
 // ../../packages/web/packages/core/dist/parser/MarkdownRuleExprParser.js
+var SAFE_REGEX_CACHE = /* @__PURE__ */ new Map();
+var RULE_EXPR_CACHE = /* @__PURE__ */ new Map();
+var MAX_CACHE_ENTRIES = 512;
+var REDOS_NESTED_QUANTIFIER_RE = /\([^)]*[+*][^)]*\)[+*?]/;
+var NEVER_MATCH_RE = /(?!)/;
+function createSafeRegExp(pattern) {
+  if (!pattern || pattern.length > 512) {
+    return NEVER_MATCH_RE;
+  }
+  const cached = SAFE_REGEX_CACHE.get(pattern);
+  if (cached) {
+    return cached;
+  }
+  if (REDOS_NESTED_QUANTIFIER_RE.test(pattern)) {
+    return NEVER_MATCH_RE;
+  }
+  try {
+    const compiled = new RegExp(pattern);
+    if (SAFE_REGEX_CACHE.size >= MAX_CACHE_ENTRIES) {
+      SAFE_REGEX_CACHE.clear();
+    }
+    SAFE_REGEX_CACHE.set(pattern, compiled);
+    return compiled;
+  } catch {
+    return NEVER_MATCH_RE;
+  }
+}
 var MarkdownRuleExprParser = class {
   static parse(input) {
-    const tokens = this.tokenize(input.trim());
+    const trimmed = input.trim();
+    if (!trimmed) {
+      return { kind: "truthy", field: "" };
+    }
+    const cached = RULE_EXPR_CACHE.get(trimmed);
+    if (cached) {
+      return cached;
+    }
+    const tokens = this.tokenize(trimmed);
     if (tokens.length === 0) {
       return { kind: "truthy", field: "" };
     }
     const parser = new ExprParser2(tokens);
-    return parser.parseOr();
+    const parsed = parser.parseOr();
+    if (RULE_EXPR_CACHE.size >= MAX_CACHE_ENTRIES) {
+      RULE_EXPR_CACHE.clear();
+    }
+    RULE_EXPR_CACHE.set(trimmed, parsed);
+    return parsed;
   }
   static tokenize(input) {
     const tokens = [];
@@ -4414,8 +5642,13 @@ var MarkdownRuleExprParser = class {
         let str = "";
         while (i < len && input[i] !== quote) {
           if (input[i] === "\\" && i + 1 < len) {
-            i++;
-            str += input[i];
+            if (input[i + 1] === quote || input[i + 1] === "\\") {
+              i++;
+              str += input[i];
+            } else {
+              str += input[i++];
+              str += input[i];
+            }
           } else {
             str += input[i];
           }
@@ -4426,7 +5659,7 @@ var MarkdownRuleExprParser = class {
         continue;
       }
       let word = "";
-      while (i < len && !/\s|[()!<>=\[\],~]/.test(input[i])) {
+      while (i < len && !/\s|[()!<>=\[\],~%#]/.test(input[i])) {
         word += input[i];
         i++;
       }
@@ -4525,14 +5758,31 @@ var ExprParser2 = class {
         let patternStr = firstArg?.value || "";
         if (this.peek()?.type === "COMMA") {
           this.consume();
-          const secondArg = this.consume();
+          const patParts = [];
+          while (this.peek() && !(this.peek()?.type === "OP" && this.peek()?.value === ")")) {
+            const tok = this.consume();
+            if (tok.type === "LIST") {
+              patParts.push(`[${tok.value}]`);
+            } else {
+              patParts.push(tok.value);
+            }
+          }
           field = firstArg?.value;
-          patternStr = secondArg?.value || "";
+          patternStr = patParts.join("");
+        } else {
+          while (this.peek() && !(this.peek()?.type === "OP" && this.peek()?.value === ")")) {
+            const tok = this.consume();
+            if (tok.type === "LIST") {
+              patternStr += `[${tok.value}]`;
+            } else {
+              patternStr += tok.value;
+            }
+          }
         }
         if (this.peek()?.type === "OP" && this.peek()?.value === ")") {
           this.consume();
         }
-        return { kind: "matches", field, pattern: new RegExp(patternStr) };
+        return { kind: "matches", field, pattern: createSafeRegExp(patternStr) };
       }
     }
     if (token.type === "WORD" && token.value === "length") {
@@ -4575,7 +5825,7 @@ var ExprParser2 = class {
         if (op === "~!=") {
           this.consume();
           const target = this.consume();
-          return { kind: "regexMismatchEmptySafe", field, pattern: new RegExp(target?.value || "") };
+          return { kind: "regexMismatchEmptySafe", field, pattern: createSafeRegExp(target?.value || "") };
         }
         if (op === "==" || op === "=") {
           this.consume();
@@ -4674,7 +5924,7 @@ var ExprParser2 = class {
         if (op === "~=") {
           this.consume();
           const target = this.consume();
-          return { kind: "regexMatch", field, pattern: new RegExp(target ? target.value : "") };
+          return { kind: "regexMatch", field, pattern: createSafeRegExp(target ? target.value : "") };
         }
         if (op === "#") {
           this.consume();
@@ -4718,7 +5968,7 @@ var ExprParser2 = class {
       }
       if (next && next.type === "REGEX") {
         this.consume();
-        return { kind: "regexMatch", field, pattern: new RegExp(next.value) };
+        return { kind: "regexMatch", field, pattern: createSafeRegExp(next.value) };
       }
       return { kind: "truthy", field };
     }
@@ -4742,17 +5992,57 @@ var ExprParser2 = class {
 };
 
 // ../../packages/web/packages/core/dist/validation/MarkdownValidationEngine.js
+var EMAIL_REGEX = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+var PHONE_REGEX = /^\+?[\d\s\-().]{7,20}$/;
 var MarkdownValidationEngine = class {
   /**
-   * Validates a single input against its `required` constraint and all cascading `rules`.
+   * Evaluates a single raw standalone rule string (from `/// field: expr -> "msg"`)
+   * against `state` for `fieldKey`. Returns the error message if failing, or null.
+   */
+  static evaluateStandaloneRule(rawRule, state, fieldKey, label) {
+    const trimmed = rawRule.trim();
+    if (!trimmed)
+      return null;
+    const value = resolveVariablePath(state, fieldKey) ?? state[fieldKey];
+    const isEmpty = value === void 0 || value === null || value === "" || Array.isArray(value) && value.length === 0;
+    if (/^required\b/i.test(trimmed)) {
+      if (isEmpty) {
+        const arrowIdx2 = trimmed.indexOf("->");
+        const colonIdx = trimmed.indexOf(":");
+        if (arrowIdx2 !== -1) {
+          return trimmed.slice(arrowIdx2 + 2).trim().replace(/^['"]|['"]$/g, "") || `${label || fieldKey} is required.`;
+        }
+        if (colonIdx !== -1) {
+          return trimmed.slice(colonIdx + 1).trim().replace(/^['"]|['"]$/g, "") || `${label || fieldKey} is required.`;
+        }
+        return `${label || fieldKey} is required.`;
+      }
+      return null;
+    }
+    const arrowIdx = trimmed.indexOf("->");
+    const exprStr = arrowIdx !== -1 ? trimmed.slice(0, arrowIdx).trim() : trimmed;
+    const message = arrowIdx !== -1 ? trimmed.slice(arrowIdx + 2).trim().replace(/^['"]|['"]$/g, "") : "Validation failed.";
+    try {
+      const expr = MarkdownRuleExprParser.parse(exprStr);
+      const fails = evaluateRuleExpr(expr, state, fieldKey);
+      if (fails) {
+        return message;
+      }
+    } catch {
+    }
+    return null;
+  }
+  /**
+   * Validates a single input against its `required` constraint, cascading `rules`,
+   * standalone `///` document rules, and automatic `email`/`phone` type format validation.
    * Evaluates rules in sequential declaration order: first failing rule wins.
    * Returns the error message of the first failing constraint, or null if valid.
    */
-  static validateInput(input, state) {
+  static validateInput(input, state, documentRules) {
     const key = input.group || input.id;
     const value = resolveVariablePath(state, key) ?? state[key];
+    const isEmpty = value === void 0 || value === null || value === "" || Array.isArray(value) && value.length === 0 || typeof value === "boolean" && (input.typeOf === "checkbox" || input.typeOf === "toggle") && !value;
     if (input.required) {
-      const isEmpty = value === void 0 || value === null || value === "" || Array.isArray(value) && value.length === 0 || typeof value === "boolean" && (input.typeOf === "checkbox" || input.typeOf === "toggle") && !value;
       if (isEmpty) {
         if (typeof input.required === "string") {
           return input.required;
@@ -4772,16 +6062,147 @@ var MarkdownValidationEngine = class {
         }
       }
     }
+    const allDocRules = documentRules ?? state.__rules__;
+    if (allDocRules) {
+      const rulesForField = [
+        ...allDocRules[input.id] || [],
+        ...input.group && input.group !== input.id ? allDocRules[input.group] || [] : []
+      ];
+      for (const rawRule of rulesForField) {
+        const err = this.evaluateStandaloneRule(rawRule, state, key, input.label);
+        if (err)
+          return err;
+      }
+    }
+    if (!isEmpty && typeof value === "string" && value.trim() !== "") {
+      const strVal = value.trim();
+      const isEmail = input.typeOf === "email" || input.attributes?.type === "email";
+      const isPhone = input.typeOf === "phone" || input.typeOf === "tel" || input.attributes?.type === "phone" || input.attributes?.type === "tel";
+      if (isEmail && !EMAIL_REGEX.test(strVal)) {
+        return "Please enter a valid email address";
+      }
+      if (isPhone && !PHONE_REGEX.test(strVal)) {
+        return "Please enter a valid phone number";
+      }
+    }
     return null;
   }
   /**
-   * Validates a collection of inputs against current document state.
-   * If `scopedFields` is provided, only inputs matching the specified IDs or groups are validated.
+   * Collects all MarkdownInput definitions recursively from a ParsedBlock tree.
    */
-  static validateForm(inputs, state, scopedFields) {
+  static collectInputs(blocks) {
+    const inputs = [];
+    const walk = (b) => {
+      if (b.kind === "input" && b.input) {
+        inputs.push(b.input);
+      }
+      if (b.children)
+        b.children.forEach(walk);
+      if (b.elseChildren)
+        b.elseChildren.forEach(walk);
+      if (b.defaultChildren)
+        b.defaultChildren.forEach(walk);
+      if (b.switchCases) {
+        for (const sc of b.switchCases) {
+          if (sc.children)
+            sc.children.forEach(walk);
+        }
+      }
+    };
+    blocks.forEach(walk);
+    return inputs;
+  }
+  /**
+   * Collects only active/visible MarkdownInput definitions from a ParsedBlock tree
+   * according to RFC §7.2 (skipping inactive `:::` if/unless and `|||` branches).
+   */
+  static collectActiveInputs(blocks, state) {
+    const inputs = [];
+    const evalCondition = (rawCond) => {
+      try {
+        const condStr = TemplateInterpolator.interpolate(rawCond, state);
+        const expr = MarkdownRuleExprParser.parse(condStr);
+        return evaluateRuleExpr(expr, state);
+      } catch {
+        return true;
+      }
+    };
+    const walk = (b) => {
+      if (b.kind === "input" && b.input) {
+        inputs.push(b.input);
+        return;
+      }
+      if (b.kind === "group") {
+        const groupCond = b.group?.condition || b.condition || b.attributes?.condition || b.group?.attributes?.if || b.attributes?.if;
+        const unlessCond = b.group?.attributes?.unless || b.attributes?.unless;
+        if (groupCond && !evalCondition(String(groupCond))) {
+          return;
+        }
+        if (unlessCond && !String(groupCond || "").startsWith("!(") && evalCondition(String(unlessCond))) {
+          return;
+        }
+        if (b.children)
+          b.children.forEach(walk);
+        return;
+      }
+      if (b.kind === "conditional") {
+        const isSwitch = b.isSwitch || Boolean(b.switchCases && b.switchCases.length > 0);
+        if (isSwitch) {
+          const switchVar = b.switchVariable || b.attributes?.switchVariable || b.attributes?.condition || b.condition || "";
+          const rawVal = resolveVariablePath(state, switchVar) ?? state[switchVar];
+          const curVal = rawVal !== void 0 && rawVal !== null ? String(rawVal).trim().toLowerCase() : b.switchCases?.[0]?.value?.trim().toLowerCase() ?? "";
+          const matchedCase = b.switchCases?.find((c) => c.value.trim().toLowerCase() === curVal);
+          if (matchedCase) {
+            if (matchedCase.children)
+              matchedCase.children.forEach(walk);
+          } else if (b.defaultChildren) {
+            b.defaultChildren.forEach(walk);
+          }
+          return;
+        }
+        const rawCondStr = b.attributes?.condition || b.condition || "";
+        const isVisible = rawCondStr ? evalCondition(String(rawCondStr)) : true;
+        if (isVisible) {
+          if (b.children)
+            b.children.forEach(walk);
+        } else if (b.elseChildren) {
+          b.elseChildren.forEach(walk);
+        }
+        return;
+      }
+      if (b.children)
+        b.children.forEach(walk);
+      if (b.elseChildren)
+        b.elseChildren.forEach(walk);
+      if (b.defaultChildren)
+        b.defaultChildren.forEach(walk);
+    };
+    blocks.forEach(walk);
+    return inputs;
+  }
+  /**
+   * Validates all active inputs (from ParsedBlock[] or MarkdownInput[]) and standalone `///` document rules.
+   */
+  static validateAll(blocksOrInputs, values, documentRules, scopedFields) {
+    const isBlockList = blocksOrInputs.length > 0 && "kind" in blocksOrInputs[0];
+    const inputs = isBlockList ? this.collectActiveInputs(blocksOrInputs, values) : blocksOrInputs;
+    let inactiveFieldSet;
+    if (isBlockList) {
+      const allInputs = this.collectInputs(blocksOrInputs);
+      const activeIds = new Set(inputs.flatMap((inp) => [inp.id, ...inp.group ? [inp.group] : []]));
+      inactiveFieldSet = new Set(allInputs.flatMap((inp) => [inp.id, ...inp.group ? [inp.group] : []]).filter((id) => !activeIds.has(id)));
+    }
+    return this.validateForm(inputs, values, scopedFields, documentRules, inactiveFieldSet);
+  }
+  /**
+   * Validates a collection of inputs and standalone `///` document rules against current document state.
+   * If `scopedFields` is provided, only inputs/fields matching the specified IDs or groups are validated.
+   */
+  static validateForm(inputs, state, scopedFields, documentRules, inactiveFieldSet) {
     const errors = {};
     const hasScope = scopedFields && scopedFields.length > 0;
     const normalizedScope = hasScope ? scopedFields.map((s) => s.trim()) : void 0;
+    const allDocRules = documentRules ?? state.__rules__;
     for (const input of inputs) {
       if (normalizedScope) {
         const matchesId = normalizedScope.includes(input.id);
@@ -4790,11 +6211,30 @@ var MarkdownValidationEngine = class {
           continue;
         }
       }
-      const errorMsg = this.validateInput(input, state);
+      const errorMsg = this.validateInput(input, state, allDocRules);
       if (errorMsg) {
         errors[input.id] = errorMsg;
         if (input.group && !errors[input.group]) {
           errors[input.group] = errorMsg;
+        }
+      }
+    }
+    if (allDocRules) {
+      for (const [field, ruleList] of Object.entries(allDocRules)) {
+        if (normalizedScope && !normalizedScope.includes(field)) {
+          continue;
+        }
+        if (inactiveFieldSet && inactiveFieldSet.has(field)) {
+          continue;
+        }
+        if (errors[field])
+          continue;
+        for (const rawRule of ruleList) {
+          const err = this.evaluateStandaloneRule(rawRule, state, field);
+          if (err) {
+            errors[field] = err;
+            break;
+          }
         }
       }
     }
@@ -4824,7 +6264,7 @@ var MarkdownMetricView = class {
     const deltaText = TemplateInterpolator.interpolate(metric.delta, state);
     const pill = document.createElement("span");
     pill.className = `mdui-metric-pill mdui-metric-pill-${metric.badgeStyle}`;
-    pill.textContent = `${metric.arrow} ${deltaText}`;
+    pill.textContent = metric.arrow ? `${metric.arrow} ${deltaText}`.trim() : deltaText;
     header.appendChild(numeral);
     header.appendChild(pill);
     card.appendChild(header);
@@ -4903,30 +6343,24 @@ var MarkdownInlineView = class {
         case "code": {
           const code = document.createElement("code");
           code.className = "mdui-inline-code";
-          code.textContent = span.content || "";
+          const text = span.content || "";
+          if (text.includes("{{") && text.includes("}}")) {
+            code.textContent = text.replace(/\{\{([^}]+)\}\}/g, (fullMatch, expr) => {
+              const res = TemplateInterpolator.evaluateExpression(expr.trim(), state);
+              return res !== "" && res !== void 0 && res !== null ? res : fullMatch;
+            });
+          } else {
+            code.textContent = text;
+          }
           frag.appendChild(code);
           break;
         }
         case "interpolation": {
           const interpolatedText = TemplateInterpolator.evaluateExpression(span.content, state);
-          if (span.fontStyle || span.colorName) {
+          if (span.fontStyle || span.colorName || span.bgColor) {
             const spanEl = document.createElement("span");
             spanEl.className = "mdui-custom-style";
-            if (span.fontStyle) {
-              spanEl.classList.add(`mdui-font-${span.fontStyle.toLowerCase()}`);
-              if (span.fontStyle.toLowerCase() === "title") {
-                spanEl.style.fontSize = "1.5rem";
-                spanEl.style.fontWeight = "700";
-              } else if (span.fontStyle.toLowerCase() === "headline") {
-                spanEl.style.fontSize = "1.125rem";
-                spanEl.style.fontWeight = "600";
-              } else if (span.fontStyle.toLowerCase() === "bold") {
-                spanEl.style.fontWeight = "700";
-              }
-            }
-            if (span.colorName) {
-              spanEl.style.color = `var(--mdui-color-${span.colorName.toLowerCase()}, ${span.colorName})`;
-            }
+            this.applySpanStyle(spanEl, span);
             spanEl.textContent = interpolatedText;
             frag.appendChild(spanEl);
           } else {
@@ -4937,19 +6371,7 @@ var MarkdownInlineView = class {
         case "customStyle": {
           const spanEl = document.createElement("span");
           spanEl.className = "mdui-custom-style";
-          if (span.fontStyle) {
-            spanEl.classList.add(`mdui-font-${span.fontStyle.toLowerCase()}`);
-            if (span.fontStyle.toLowerCase() === "title") {
-              spanEl.style.fontSize = "1.5rem";
-              spanEl.style.fontWeight = "700";
-            } else if (span.fontStyle.toLowerCase() === "headline") {
-              spanEl.style.fontSize = "1.125rem";
-              spanEl.style.fontWeight = "600";
-            }
-          }
-          if (span.colorName) {
-            spanEl.style.color = `var(--mdui-color-${span.colorName.toLowerCase()}, ${span.colorName})`;
-          }
+          this.applySpanStyle(spanEl, span);
           if (span.children && span.children.length > 0) {
             spanEl.appendChild(this.renderSpans(span.children, state));
           } else if (span.content) {
@@ -4971,6 +6393,42 @@ var MarkdownInlineView = class {
     if (!text) return document.createDocumentFragment();
     const spans = MarkdownInlineHandler.parse(text);
     return this.renderSpans(spans, state);
+  }
+  static applySpanStyle(spanEl, span) {
+    if (span.fontStyle) {
+      const tokens = span.fontStyle.split(/\s+/).filter(Boolean);
+      for (const token of tokens) {
+        const lower = token.toLowerCase();
+        spanEl.classList.add(`mdui-font-${lower}`);
+        if (lower === "title") {
+          spanEl.style.fontSize = "1.5rem";
+          spanEl.style.fontWeight = "700";
+        } else if (lower === "headline") {
+          spanEl.style.fontSize = "1.125rem";
+          spanEl.style.fontWeight = "600";
+        } else if (lower === "subheadline") {
+          spanEl.style.fontSize = "0.875rem";
+        } else if (lower === "footnote") {
+          spanEl.style.fontSize = "0.8rem";
+        } else if (lower === "caption") {
+          spanEl.style.fontSize = "0.75rem";
+        } else if (lower === "bold") {
+          spanEl.style.fontWeight = "700";
+        } else if (lower === "semibold") {
+          spanEl.style.fontWeight = "600";
+        } else if (lower === "italic") {
+          spanEl.style.fontStyle = "italic";
+        }
+      }
+    }
+    if (span.colorName && !span.colorName.startsWith("#")) {
+      const token = span.colorName.toLowerCase();
+      spanEl.style.color = `var(--mdui-color-${token}, ${span.colorName})`;
+    }
+    if (span.bgColor && !span.bgColor.startsWith("#")) {
+      const token = span.bgColor.toLowerCase();
+      spanEl.style.backgroundColor = `var(--mdui-color-${token}-bg, var(--mdui-color-${token}, ${span.bgColor}))`;
+    }
   }
 };
 
@@ -5060,6 +6518,22 @@ var MarkdownActionView = class {
     }
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
+      const announcement = action.attributes?.announce;
+      if (announcement && typeof document !== "undefined") {
+        const text = TemplateInterpolator.interpolate(announcement, handlers.state || {});
+        let srEl = document.getElementById("amdui-live-announcer");
+        if (!srEl) {
+          srEl = document.createElement("div");
+          srEl.id = "amdui-live-announcer";
+          srEl.setAttribute("style", "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;");
+          srEl.setAttribute("aria-live", "polite");
+          srEl.setAttribute("aria-atomic", "true");
+          document.body.appendChild(srEl);
+        }
+        setTimeout(() => {
+          if (srEl) srEl.textContent = text;
+        }, 10);
+      }
       if (action.attributes?.confirm) {
         if (!window.confirm(action.attributes.confirm)) {
           return;
@@ -5071,99 +6545,12 @@ var MarkdownActionView = class {
           let scopedFields;
           if (action.attributes?.variables) {
             scopedFields = action.attributes.variables.split(",").map((s) => s.trim());
-          } else if (tr.payload) {
-            const match = tr.payload.match(/\(([^)]+)\)/);
-            if (match) {
-              scopedFields = match[1].split(",").map((s) => s.trim());
-            }
           }
           if (handlers.validateForm) {
             const validationRes = handlers.validateForm(scopedFields);
             if (!validationRes.valid) {
               handlers.onAction(action);
               return;
-            }
-          }
-        }
-        if (tr.type === "set" && tr.assignments) {
-          for (const [rawK, rawV] of Object.entries(tr.assignments)) {
-            const k = TemplateInterpolator.interpolate(rawK, state);
-            let v = TemplateInterpolator.interpolate(rawV, state).trim();
-            v = v.replace(/\buuid\(\)/g, () => typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `id_${Math.random().toString(36).slice(2, 10)}`);
-            v = v.replace(/\b(timestamp|now)\(\)/g, () => (/* @__PURE__ */ new Date()).toISOString());
-            let parsedVal = v;
-            if (v === "true") {
-              parsedVal = true;
-            } else if (v === "false") {
-              parsedVal = false;
-            } else if (!isNaN(Number(v)) && v !== "") {
-              parsedVal = Number(v);
-            } else if (v.startsWith("[") && v.endsWith("]")) {
-              try {
-                parsedVal = JSON.parse(v);
-              } catch {
-                parsedVal = v.slice(1, -1).split(",").map((s) => s.trim().replace(/^['"]|['"]$/g, ""));
-              }
-            } else if (/[+\-*/%?:<>=]|case\(|round\(/.test(v)) {
-              const evaluated = ExpressionEvaluator.evaluate(v, state);
-              if (evaluated !== void 0) parsedVal = evaluated;
-            } else if (v.includes(",")) {
-              parsedVal = v.split(",").map((s) => s.trim().replace(/^['"]|['"]$/g, ""));
-            } else {
-              parsedVal = v.replace(/^['"]|['"]$/g, "");
-            }
-            handlers.onSetState?.(k, parsedVal);
-          }
-        }
-        if (tr.type === "toggle") {
-          const key = TemplateInterpolator.interpolate(tr.payload || "", state).trim();
-          const cur = Boolean(resolveVariablePath(state, key));
-          handlers.onSetState?.(key, !cur);
-        }
-        if (tr.type === "clear") {
-          const key = TemplateInterpolator.interpolate(tr.payload || "", state).trim();
-          const cur = resolveVariablePath(state, key) ?? state[key];
-          if (Array.isArray(cur)) {
-            handlers.onSetState?.(key, []);
-          } else {
-            handlers.onSetState?.(key, "");
-          }
-        }
-        if (tr.type === "delete" || tr.type === "remove") {
-          const payload = TemplateInterpolator.interpolate(tr.payload || "", state).trim();
-          const arrMatch = payload.match(/^([\w.]+)\s*\[\s*(.*?)\s*\]$/);
-          if (arrMatch) {
-            const arrKey = arrMatch[1];
-            const targetId = arrMatch[2].replace(/^{{|}}$/g, "").trim();
-            const arr = resolveVariablePath(state, arrKey) || state[arrKey];
-            if (Array.isArray(arr)) {
-              const updated = arr.filter((item) => {
-                if (item && typeof item === "object") {
-                  return item.id !== targetId && item.key !== targetId;
-                }
-                return String(item) !== targetId;
-              });
-              handlers.onSetState?.(arrKey, updated);
-            }
-          }
-        }
-        if (tr.type === "insert" || tr.type === "push") {
-          const payload = tr.payload.trim();
-          const eqIdx = payload.indexOf("=");
-          if (eqIdx !== -1) {
-            const arrKey = payload.slice(0, eqIdx).trim();
-            const arr = resolveVariablePath(state, arrKey) || state[arrKey] || [];
-            if (Array.isArray(arr)) {
-              const titleVal = String(state["newTaskTitle"] || "New Sprint Task");
-              if (titleVal.trim()) {
-                const newItem = {
-                  id: `task-${Date.now().toString(36).slice(-4)}`,
-                  title: titleVal,
-                  isCompleted: false
-                };
-                handlers.onSetState?.(arrKey, [...arr, newItem]);
-                handlers.onSetState?.("newTaskTitle", "");
-              }
             }
           }
         }
@@ -5357,7 +6744,8 @@ var MarkdownInputView = class {
       }
       const fraction = totNum > 0 ? Math.max(0, Math.min(1, valNum / totNum)) : 0;
       const percent = Math.round(fraction * 100);
-      const unit = input.attributes?.unit ?? input.unit ?? "";
+      const rawUnit = input.attributes?.unit ?? input.unit ?? "";
+      const unit = String(rawUnit).replace(/^["']|["']$/g, "").trim();
       let readout = "";
       if (unit === "%") {
         readout = `${percent}%`;
@@ -5612,6 +7000,10 @@ var MarkdownInputView = class {
       range.type = "range";
       range.id = `input_${resolvedId}`;
       range.setAttribute("data-input-key", resolvedId);
+      range.setAttribute("aria-label", input.label || resolvedId);
+      range.setAttribute("aria-valuemin", String(input.min ?? 0));
+      range.setAttribute("aria-valuemax", String(input.max ?? 100));
+      range.setAttribute("aria-valuenow", String(currentValue));
       range.min = String(input.min ?? 0);
       range.max = String(input.max ?? 100);
       range.step = String(input.step ?? 1);
@@ -5619,6 +7011,7 @@ var MarkdownInputView = class {
       range.disabled = isDisabled;
       range.className = "mdui-input-control";
       range.addEventListener("input", () => {
+        range.setAttribute("aria-valuenow", range.value);
         updateSliderLabel(range.value);
         handler.onValueChange(resolvedId, Number(range.value));
       });
@@ -5676,16 +7069,16 @@ var MarkdownInputView = class {
     control.disabled = isDisabled;
     if (input.typeOf === "password" || input.secure) {
       control.type = "password";
-    } else if (input.typeOf === "number") {
+    } else if (input.typeOf === "number" || input.attributes?.type === "number") {
       control.type = "number";
       if (input.min !== void 0) control.min = String(input.min);
       if (input.max !== void 0) control.max = String(input.max);
       if (input.step !== void 0) control.step = String(input.step);
-    } else if (input.typeOf === "email") {
+    } else if (input.typeOf === "email" || input.attributes?.type === "email") {
       control.type = "email";
-    } else if (input.typeOf === "phone") {
+    } else if (input.typeOf === "phone" || input.attributes?.type === "phone" || input.attributes?.type === "tel") {
       control.type = "tel";
-    } else if (input.typeOf === "date" || input.typeOf === "datepicker") {
+    } else if (input.typeOf === "date" || input.typeOf === "datepicker" || input.attributes?.type === "date") {
       control.type = "date";
     } else {
       control.type = "text";
@@ -5728,7 +7121,8 @@ var MarkdownAccordionView = class {
     } else {
       titleSpan.textContent = block.attributes?.title || "Details";
     }
-    const style = block.attributes?.style || block.accordionStyle || "chevron";
+    const rawStyle = block.accordionStyle || block.attributes?.accordionStyle || block.attributes?.style || "chevron";
+    const style = rawStyle.toLowerCase();
     let toggleControl;
     if (style === "showmore") {
       const showMoreBtn = document.createElement("span");
@@ -5758,6 +7152,15 @@ var MarkdownAccordionView = class {
       if (style === "showmore") {
         toggleControl.textContent = nextState ? "Show less" : "Show more";
       }
+      accordion.dispatchEvent(new CustomEvent("telemetry", {
+        bubbles: true,
+        composed: true,
+        detail: {
+          component: "accordion",
+          action: nextState ? "expand" : "collapse",
+          id: block.id
+        }
+      }));
     });
     accordion.appendChild(trigger);
     accordion.appendChild(content);
@@ -5782,6 +7185,11 @@ var MarkdownConditionalView = class {
       container.classList.add("mdui-switch-block");
       const switchVar = block.switchVariable || block.attributes?.switchVariable || block.attributes?.condition || block.condition || "";
       container.setAttribute("data-switch-variable", switchVar);
+      const timerKey = `${block.id}_${switchVar}`;
+      if (this.activeTimers.has(timerKey)) {
+        clearTimeout(this.activeTimers.get(timerKey));
+        this.activeTimers.delete(timerKey);
+      }
       const rawVal = resolveVariablePath(state, switchVar) ?? state[switchVar];
       const curVal = rawVal !== void 0 && rawVal !== null ? String(rawVal).trim().toLowerCase() : block.switchCases?.[0]?.value?.trim().toLowerCase() ?? "";
       const matchedCase = block.switchCases?.find((c) => c.value.trim().toLowerCase() === curVal);
@@ -5789,8 +7197,7 @@ var MarkdownConditionalView = class {
         container.setAttribute("data-switch-state", matchedCase.value);
         if (matchedCase.announce) {
           const announcedText = TemplateInterpolator.interpolate(matchedCase.announce, state);
-          container.setAttribute("aria-live", "polite");
-          container.setAttribute("data-announced", announcedText);
+          this.dispatchAnnouncement(container, announcedText);
         }
         const caseBlocks = renderCaseChildren ? renderCaseChildren(matchedCase.children) : [];
         for (const child of caseBlocks) {
@@ -5801,15 +7208,15 @@ var MarkdownConditionalView = class {
           if (afterMatch) {
             const delay = afterMatch[2].toLowerCase() === "s" ? parseFloat(afterMatch[1]) * 1e3 : parseFloat(afterMatch[1]);
             const nextState = afterMatch[3];
-            const timerKey = `${block.id}_${switchVar}`;
-            if (this.activeTimers.has(timerKey)) {
-              clearTimeout(this.activeTimers.get(timerKey));
+            const timerKey2 = `${block.id}_${switchVar}`;
+            if (this.activeTimers.has(timerKey2)) {
+              clearTimeout(this.activeTimers.get(timerKey2));
             }
             const timer = setTimeout(() => {
-              this.activeTimers.delete(timerKey);
+              this.activeTimers.delete(timerKey2);
               onStateChange(switchVar, nextState);
             }, delay);
-            this.activeTimers.set(timerKey, timer);
+            this.activeTimers.set(timerKey2, timer);
           }
         }
       } else if (block.defaultChildren && block.defaultChildren.length > 0) {
@@ -5835,6 +7242,10 @@ var MarkdownConditionalView = class {
       }
     }
     if (isVisible) {
+      if (block.announce) {
+        const announcedText = TemplateInterpolator.interpolate(block.announce, state);
+        this.dispatchAnnouncement(container, announcedText);
+      }
       const children = renderChildren();
       for (const child of children) {
         container.appendChild(child);
@@ -5849,9 +7260,108 @@ var MarkdownConditionalView = class {
     }
     return container;
   }
+  static dispatchAnnouncement(container, text) {
+    container.setAttribute("aria-live", "polite");
+    container.setAttribute("aria-atomic", "true");
+    container.setAttribute("data-announced", text);
+    if (typeof document !== "undefined") {
+      let srEl = document.getElementById("amdui-live-announcer");
+      if (!srEl) {
+        srEl = document.createElement("div");
+        srEl.id = "amdui-live-announcer";
+        srEl.setAttribute("style", "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;");
+        srEl.setAttribute("aria-live", "polite");
+        srEl.setAttribute("aria-atomic", "true");
+        document.body.appendChild(srEl);
+      }
+      setTimeout(() => {
+        if (srEl) srEl.textContent = text;
+      }, 10);
+    }
+  }
 };
 
 // ../../packages/web/packages/web/src/components/MarkdownTableView.ts
+function extractCellRawText(cellBlock) {
+  if (cellBlock.rawText) return cellBlock.rawText;
+  if (cellBlock.children && cellBlock.children.length > 0) {
+    return cellBlock.children.map(extractCellRawText).join(" ");
+  }
+  return "";
+}
+function stripMarkdownFormatting(text) {
+  return text.replace(/\[([^\]]+)\]\([^\)]+\)/g, "$1").replace(/[`*_~]/g, "").replace(/\{[^}]+\}/g, "").trim();
+}
+function computeColumnWeights(headers, rows) {
+  const colCount = Math.max(headers.length, ...rows.map((r) => r.length), 1);
+  const columnMetrics = [];
+  const MIN_CHAR_FLOOR = 8;
+  const PROSE_WRAP_CAP = 40;
+  for (let c = 0; c < colCount; c++) {
+    const headerLen = stripMarkdownFormatting(headers[c] || "").length;
+    const lengths = [];
+    for (let r = 0; r < rows.length; r++) {
+      const cellText = stripMarkdownFormatting(rows[r]?.[c] || "");
+      if (cellText.length > 0) {
+        lengths.push(cellText.length);
+      }
+    }
+    let p70 = headerLen;
+    if (lengths.length > 0) {
+      lengths.sort((a, b) => a - b);
+      const p70Index = Math.min(Math.floor(lengths.length * 0.7), lengths.length - 1);
+      p70 = lengths[p70Index];
+    }
+    let effectiveMetric = Math.max(headerLen, p70, MIN_CHAR_FLOOR);
+    if (effectiveMetric > PROSE_WRAP_CAP) {
+      effectiveMetric = PROSE_WRAP_CAP + Math.sqrt(effectiveMetric - PROSE_WRAP_CAP) * 2;
+    }
+    columnMetrics.push(effectiveMetric);
+  }
+  const total = columnMetrics.reduce((acc, m) => acc + m, 0) || 1;
+  const weights = columnMetrics.map((m) => m / total);
+  return { weights, columnModes: columnMetrics };
+}
+function measureDynamicTypeMetrics(sampleCell) {
+  if (typeof window === "undefined") {
+    return { charWidthPx: 8, cellPaddingPx: 16, minChars: 10 };
+  }
+  const style = window.getComputedStyle(sampleCell);
+  const paddingLeft = parseFloat(style.paddingLeft) || 8;
+  const paddingRight = parseFloat(style.paddingRight) || 8;
+  const cellPaddingPx = paddingLeft + paddingRight;
+  const cssMinChars = parseFloat(style.getPropertyValue("--mdui-table-min-chars"));
+  const hostEl = sampleCell.closest("a-mdui") || sampleCell.closest("[table-min-chars]") || sampleCell.closest("[data-table-min-chars]");
+  const attrMinChars = hostEl ? parseFloat(hostEl.getAttribute("table-min-chars") || hostEl.getAttribute("data-table-min-chars") || "") : NaN;
+  const minChars = !isNaN(cssMinChars) && cssMinChars > 0 ? cssMinChars : !isNaN(attrMinChars) && attrMinChars > 0 ? attrMinChars : 10;
+  let charWidthPx = (parseFloat(style.fontSize) || 13) * 0.6;
+  try {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      const fontStr = `${style.fontWeight || "400"} ${style.fontSize || "13px"} ${style.fontFamily || "sans-serif"}`;
+      ctx.font = fontStr;
+      const measured = ctx.measureText("0").width;
+      if (measured > 0) {
+        charWidthPx = measured;
+      }
+    }
+  } catch {
+  }
+  return { charWidthPx, cellPaddingPx, minChars };
+}
+function isTableFeasibleHorizontally(availableWidth, weights, charWidthPx, cellPaddingPx, minSingleLineChars = 10) {
+  if (availableWidth <= 0 || weights.length === 0) return true;
+  for (let j = 0; j < weights.length; j++) {
+    const allocatedColWidth = availableWidth * weights[j];
+    const usableWidth = allocatedColWidth - cellPaddingPx;
+    const visibleChars = usableWidth / charWidthPx;
+    if (visibleChars < minSingleLineChars) {
+      return false;
+    }
+  }
+  return true;
+}
 var MarkdownTableView = class {
   static render(block, renderSpans, customClass) {
     const wrapper = document.createElement("div");
@@ -5859,34 +7369,340 @@ var MarkdownTableView = class {
     wrapper.setAttribute("data-layout-follow", "true");
     const table = document.createElement("table");
     table.className = "mdui-table";
+    const thead = document.createElement("thead");
+    thead.className = "mdui-table-thead";
+    const tbody = document.createElement("tbody");
+    tbody.className = "mdui-table-tbody";
+    const headers = [];
+    const rowsData = [];
     if (block.children) {
       for (const rowBlock of block.children) {
         if (rowBlock.kind === "tableRow") {
           const isHeader = Boolean(rowBlock.attributes?.isHeader);
           const tr = document.createElement("tr");
+          tr.className = isHeader ? "mdui-table-header-row" : "mdui-table-row";
+          const currentRowData = [];
           if (rowBlock.children) {
+            let colIndex = 0;
             for (const cellBlock of rowBlock.children) {
               const cellTag = isHeader ? "th" : "td";
               const cell = document.createElement(cellTag);
+              cell.className = isHeader ? "mdui-table-th" : "mdui-table-td";
               if (cellBlock.attributes?.align) {
                 cell.style.textAlign = cellBlock.attributes.align;
               }
+              const frag = document.createDocumentFragment();
               if (cellBlock.children && cellBlock.children.length > 0) {
                 for (const p of cellBlock.children) {
-                  cell.appendChild(renderSpans(p));
+                  frag.appendChild(renderSpans(p));
                 }
               } else if (cellBlock.rawText) {
-                cell.appendChild(renderSpans(cellBlock));
+                frag.appendChild(renderSpans(cellBlock));
+              }
+              const cellText = extractCellRawText(cellBlock) || frag.textContent || "";
+              if (isHeader) {
+                const headerText = cellText.trim() || `Col ${colIndex + 1}`;
+                headers.push(headerText);
+                cell.appendChild(frag);
+              } else {
+                currentRowData.push(cellText.trim());
+                const headerLabel = headers[colIndex] || "";
+                cell.setAttribute("data-header", headerLabel);
+                const cellContent = document.createElement("span");
+                cellContent.className = "mdui-table-cell-content";
+                cellContent.appendChild(frag);
+                cell.appendChild(cellContent);
               }
               tr.appendChild(cell);
+              colIndex++;
             }
           }
-          table.appendChild(tr);
+          if (isHeader) {
+            thead.appendChild(tr);
+          } else {
+            rowsData.push(currentRowData);
+            tbody.appendChild(tr);
+          }
         }
       }
     }
+    const { weights } = computeColumnWeights(headers, rowsData);
+    const colgroup = document.createElement("colgroup");
+    const colElements = [];
+    for (let c = 0; c < weights.length; c++) {
+      const col = document.createElement("col");
+      col.style.width = `${(weights[c] * 100).toFixed(2)}%`;
+      colgroup.appendChild(col);
+      colElements.push(col);
+    }
+    table.appendChild(colgroup);
+    if (thead.children.length > 0) {
+      table.appendChild(thead);
+    }
+    table.appendChild(tbody);
     wrapper.appendChild(table);
+    let currentLayout = null;
+    let lastWidth = -1;
+    let cachedCharWidth = 0;
+    let cachedPadding = 0;
+    let cachedMinChars = 10;
+    const updateLayout = () => {
+      const availableWidth = wrapper.clientWidth;
+      if (availableWidth <= 0) return;
+      if (lastWidth > 0 && Math.abs(availableWidth - lastWidth) < 3) return;
+      lastWidth = availableWidth;
+      if (cachedCharWidth <= 0) {
+        const sampleCell = wrapper.querySelector("td") || wrapper.querySelector("th") || wrapper;
+        const metrics = measureDynamicTypeMetrics(sampleCell);
+        cachedCharWidth = metrics.charWidthPx;
+        cachedPadding = metrics.cellPaddingPx;
+        cachedMinChars = metrics.minChars;
+      }
+      const buffer = currentLayout === "horizontal" ? 8 : 0;
+      const isFeasible = isTableFeasibleHorizontally(availableWidth + buffer, weights, cachedCharWidth, cachedPadding, cachedMinChars);
+      const targetLayout = isFeasible ? "horizontal" : "compact";
+      if (targetLayout === currentLayout) return;
+      currentLayout = targetLayout;
+      if (isFeasible) {
+        wrapper.classList.remove("mdui-table-compact");
+        wrapper.classList.add("mdui-table-horizontal");
+        table.style.tableLayout = "fixed";
+        colElements.forEach((col, idx) => {
+          col.style.width = `${(weights[idx] * 100).toFixed(2)}%`;
+        });
+      } else {
+        wrapper.classList.remove("mdui-table-horizontal");
+        wrapper.classList.add("mdui-table-compact");
+        table.style.tableLayout = "";
+      }
+    };
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (entry) {
+          const width = entry.contentRect.width;
+          if (width > 0 && (lastWidth <= 0 || Math.abs(width - lastWidth) >= 3)) {
+            updateLayout();
+          }
+        }
+      });
+      ro.observe(wrapper);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("orientationchange", () => {
+        cachedCharWidth = 0;
+        lastWidth = -1;
+        setTimeout(updateLayout, 80);
+      }, { passive: true });
+    }
+    if (typeof requestAnimationFrame !== "undefined") {
+      requestAnimationFrame(() => updateLayout());
+    } else {
+      setTimeout(updateLayout, 0);
+    }
     return wrapper;
+  }
+};
+
+// ../../packages/web/packages/web/src/components/MarkdownMediaView.ts
+function isSafeMediaUrl(targetUrl, allowRasterDataUri = true) {
+  if (!targetUrl) return false;
+  const cleaned = targetUrl.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (!cleaned) return false;
+  if (cleaned.startsWith("/") && !cleaned.startsWith("//") || cleaned.startsWith("./") || cleaned.startsWith("../")) {
+    return true;
+  }
+  if (allowRasterDataUri && /^data:image\/(png|jpeg|jpg|gif|webp|avif);base64,/i.test(cleaned)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(cleaned);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "blob:";
+  } catch {
+    return !cleaned.includes(":");
+  }
+}
+function isSafeEmbedUrl(targetUrl) {
+  if (!targetUrl) return false;
+  const cleaned = targetUrl.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === "https:") return true;
+    if (parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+var MarkdownMediaView = class {
+  static render(block, customClass) {
+    const mediaType = block.mediaType || "image";
+    const rawUrl = block.mediaUrl || "";
+    const url = mediaType === "embed" ? isSafeEmbedUrl(rawUrl) ? rawUrl : "" : isSafeMediaUrl(rawUrl, mediaType === "image") ? rawUrl : "";
+    const alt = block.altText || "";
+    const attrs = block.attributes || {};
+    if (mediaType === "video") {
+      const video = document.createElement("video");
+      video.className = `mdui-video ${customClass || ""}`.trim();
+      video.src = url;
+      video.controls = attrs.controls !== "false";
+      if (attrs.poster && isSafeMediaUrl(attrs.poster)) video.poster = attrs.poster;
+      if (attrs.autoplay === "true") video.autoplay = true;
+      if (attrs.loop === "true") video.loop = true;
+      if (attrs.muted === "true") video.muted = true;
+      const ratio = attrs.aspectRatio || attrs.ratio;
+      if (ratio) {
+        video.style.aspectRatio = ratio.replace(":", "/");
+      }
+      video.style.maxWidth = "100%";
+      video.style.borderRadius = "var(--mdui-radius-card, 12px)";
+      return video;
+    }
+    if (mediaType === "audio") {
+      const audioTitle = attrs.title || (alt && alt !== "Audio" ? alt : "");
+      const artist = attrs.artist || "";
+      const duration = attrs.duration || "";
+      if (attrs.poster || artist || audioTitle || duration) {
+        const card = document.createElement("div");
+        card.className = `mdui-audio-card ${customClass || ""}`.trim();
+        const safePoster = attrs.poster && isSafeMediaUrl(attrs.poster) ? attrs.poster : "";
+        if (safePoster) {
+          const artwork = document.createElement("img");
+          artwork.className = "mdui-audio-artwork";
+          artwork.src = safePoster;
+          artwork.alt = audioTitle || "Audio artwork";
+          artwork.loading = "lazy";
+          card.appendChild(artwork);
+        }
+        const info = document.createElement("div");
+        info.className = "mdui-audio-content";
+        const headerRow = document.createElement("div");
+        headerRow.className = "mdui-audio-header";
+        if (audioTitle) {
+          const titleEl = document.createElement("div");
+          titleEl.className = "mdui-audio-title";
+          titleEl.textContent = audioTitle;
+          headerRow.appendChild(titleEl);
+        }
+        if (duration) {
+          const durBadge = document.createElement("span");
+          durBadge.className = "mdui-audio-duration";
+          durBadge.textContent = duration;
+          headerRow.appendChild(durBadge);
+        }
+        info.appendChild(headerRow);
+        if (artist) {
+          const artistEl = document.createElement("div");
+          artistEl.className = "mdui-audio-artist";
+          artistEl.textContent = artist;
+          info.appendChild(artistEl);
+        }
+        const audio2 = document.createElement("audio");
+        audio2.className = "mdui-audio-element";
+        audio2.src = url;
+        audio2.controls = true;
+        if (attrs.autoplay === "true") audio2.autoplay = true;
+        if (attrs.loop === "true") audio2.loop = true;
+        info.appendChild(audio2);
+        card.appendChild(info);
+        return card;
+      }
+      const audio = document.createElement("audio");
+      audio.className = `mdui-audio ${customClass || ""}`.trim();
+      audio.src = url;
+      audio.controls = true;
+      audio.style.width = "100%";
+      if (attrs.autoplay === "true") audio.autoplay = true;
+      if (attrs.loop === "true") audio.loop = true;
+      return audio;
+    }
+    if (mediaType === "embed") {
+      const iframe = document.createElement("iframe");
+      iframe.className = `mdui-embed ${customClass || ""}`.trim();
+      let embedUrl = url;
+      const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([\w-]+)/);
+      if (ytMatch) {
+        embedUrl = `https://www.youtube.com/embed/${ytMatch[1]}`;
+      }
+      const vimeoMatch = url.match(/vimeo\.com\/(\d+)/);
+      if (vimeoMatch) {
+        embedUrl = `https://player.vimeo.com/video/${vimeoMatch[1]}`;
+      }
+      iframe.src = embedUrl;
+      iframe.style.width = "100%";
+      iframe.style.border = "none";
+      iframe.style.borderRadius = "var(--mdui-radius-card, 12px)";
+      const embedRatio = attrs.aspectRatio || attrs.ratio;
+      if (embedRatio) {
+        iframe.style.aspectRatio = embedRatio.replace(":", "/");
+      } else {
+        iframe.style.aspectRatio = "16 / 9";
+      }
+      iframe.sandbox = "allow-scripts allow-forms allow-popups";
+      iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
+      iframe.allowFullscreen = true;
+      return iframe;
+    }
+    const img = document.createElement("img");
+    const shape = attrs.style || attrs.shape || "rounded";
+    img.className = `mdui-image mdui-image-${shape} ${customClass || ""}`.trim();
+    img.src = url;
+    img.alt = alt || "Image";
+    img.loading = "lazy";
+    if (shape === "circle") {
+      img.style.borderRadius = "50%";
+      img.style.objectFit = attrs.objectFit || attrs.fit || "cover";
+      img.style.aspectRatio = "1 / 1";
+      img.style.flexShrink = "0";
+    } else if (shape === "square") {
+      img.style.borderRadius = "0";
+      img.style.objectFit = attrs.objectFit || attrs.fit || "cover";
+      img.style.aspectRatio = "1 / 1";
+      img.style.flexShrink = "0";
+    } else if (shape === "original") {
+      img.style.borderRadius = "0";
+      img.style.objectFit = attrs.objectFit || attrs.fit || "contain";
+    } else {
+      img.style.borderRadius = "var(--mdui-radius-card, 12px)";
+      img.style.objectFit = attrs.objectFit || attrs.fit || "cover";
+    }
+    if (attrs.size) {
+      if (attrs.size.includes("x")) {
+        const [w, h] = attrs.size.split("x");
+        img.style.width = `${w}px`;
+        img.style.height = `${h}px`;
+      } else {
+        const s = /^\d+$/.test(attrs.size) ? `${attrs.size}px` : attrs.size;
+        img.style.width = s;
+        img.style.height = s;
+      }
+      img.style.maxWidth = "100%";
+    } else {
+      if (attrs.width) {
+        const w = attrs.width.endsWith("%") || attrs.width.endsWith("px") || attrs.width.endsWith("rem") ? attrs.width : `${attrs.width}px`;
+        img.style.width = w;
+        if ((shape === "circle" || shape === "square") && !attrs.height) {
+          img.style.height = w;
+        }
+      }
+      if (attrs.height) {
+        const h = attrs.height.endsWith("px") || attrs.height.endsWith("rem") ? attrs.height : `${attrs.height}px`;
+        img.style.height = h;
+      }
+      if (!attrs.width && !attrs.height) {
+        img.style.maxWidth = "100%";
+        img.style.height = "auto";
+      }
+    }
+    if (attrs.size || attrs.width || attrs.height) {
+      img.style.flexShrink = "0";
+    }
+    if (attrs.bleed === "true") {
+      img.classList.add("mdui-bleed");
+    }
+    return img;
   }
 };
 
@@ -6070,175 +7886,13 @@ var MarkdownSkeletonView = class {
     return 30;
   }
 };
-var MarkdownMediaView = class {
-  static render(block, customClass) {
-    const mediaType = block.mediaType || "image";
-    const url = block.mediaUrl || "";
-    const alt = block.altText || "";
-    const attrs = block.attributes || {};
-    if (mediaType === "video") {
-      const video = document.createElement("video");
-      video.className = `mdui-video ${customClass || ""}`.trim();
-      video.src = url;
-      video.controls = attrs.controls !== "false";
-      if (attrs.poster) video.poster = attrs.poster;
-      if (attrs.autoplay === "true") video.autoplay = true;
-      if (attrs.loop === "true") video.loop = true;
-      if (attrs.muted === "true") video.muted = true;
-      const ratio = attrs.aspectRatio || attrs.ratio;
-      if (ratio) {
-        video.style.aspectRatio = ratio.replace(":", "/");
-      }
-      video.style.maxWidth = "100%";
-      video.style.borderRadius = "var(--mdui-radius-card, 12px)";
-      return video;
-    }
-    if (mediaType === "audio") {
-      const audioTitle = attrs.title || (alt && alt !== "Audio" ? alt : "");
-      const artist = attrs.artist || "";
-      const duration = attrs.duration || "";
-      if (attrs.poster || artist || audioTitle || duration) {
-        const card = document.createElement("div");
-        card.className = `mdui-audio-card ${customClass || ""}`.trim();
-        if (attrs.poster) {
-          const artwork = document.createElement("img");
-          artwork.className = "mdui-audio-artwork";
-          artwork.src = attrs.poster;
-          artwork.alt = audioTitle || "Audio artwork";
-          artwork.loading = "lazy";
-          card.appendChild(artwork);
-        }
-        const info = document.createElement("div");
-        info.className = "mdui-audio-content";
-        const headerRow = document.createElement("div");
-        headerRow.className = "mdui-audio-header";
-        if (audioTitle) {
-          const titleEl = document.createElement("div");
-          titleEl.className = "mdui-audio-title";
-          titleEl.textContent = audioTitle;
-          headerRow.appendChild(titleEl);
-        }
-        if (duration) {
-          const durBadge = document.createElement("span");
-          durBadge.className = "mdui-audio-duration";
-          durBadge.textContent = duration;
-          headerRow.appendChild(durBadge);
-        }
-        info.appendChild(headerRow);
-        if (artist) {
-          const artistEl = document.createElement("div");
-          artistEl.className = "mdui-audio-artist";
-          artistEl.textContent = artist;
-          info.appendChild(artistEl);
-        }
-        const audio2 = document.createElement("audio");
-        audio2.className = "mdui-audio-element";
-        audio2.src = url;
-        audio2.controls = true;
-        if (attrs.autoplay === "true") audio2.autoplay = true;
-        if (attrs.loop === "true") audio2.loop = true;
-        info.appendChild(audio2);
-        card.appendChild(info);
-        return card;
-      }
-      const audio = document.createElement("audio");
-      audio.className = `mdui-audio ${customClass || ""}`.trim();
-      audio.src = url;
-      audio.controls = true;
-      audio.style.width = "100%";
-      if (attrs.autoplay === "true") audio.autoplay = true;
-      if (attrs.loop === "true") audio.loop = true;
-      return audio;
-    }
-    if (mediaType === "embed") {
-      const iframe = document.createElement("iframe");
-      iframe.className = `mdui-embed ${customClass || ""}`.trim();
-      let embedUrl = url;
-      const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([\w-]+)/);
-      if (ytMatch) {
-        embedUrl = `https://www.youtube.com/embed/${ytMatch[1]}`;
-      }
-      const vimeoMatch = url.match(/vimeo\.com\/(\d+)/);
-      if (vimeoMatch) {
-        embedUrl = `https://player.vimeo.com/video/${vimeoMatch[1]}`;
-      }
-      iframe.src = embedUrl;
-      iframe.style.width = "100%";
-      iframe.style.border = "none";
-      iframe.style.borderRadius = "var(--mdui-radius-card, 12px)";
-      const embedRatio = attrs.aspectRatio || attrs.ratio;
-      if (embedRatio) {
-        iframe.style.aspectRatio = embedRatio.replace(":", "/");
-      } else {
-        iframe.style.aspectRatio = "16 / 9";
-      }
-      iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
-      iframe.allowFullscreen = true;
-      return iframe;
-    }
-    const img = document.createElement("img");
-    const shape = attrs.style || attrs.shape || "rounded";
-    img.className = `mdui-image mdui-image-${shape} ${customClass || ""}`.trim();
-    img.src = url;
-    img.alt = alt || "Image";
-    img.loading = "lazy";
-    if (shape === "circle") {
-      img.style.borderRadius = "50%";
-      img.style.objectFit = attrs.objectFit || attrs.fit || "cover";
-      img.style.aspectRatio = "1 / 1";
-      img.style.flexShrink = "0";
-    } else if (shape === "square") {
-      img.style.borderRadius = "0";
-      img.style.objectFit = attrs.objectFit || attrs.fit || "cover";
-      img.style.aspectRatio = "1 / 1";
-      img.style.flexShrink = "0";
-    } else if (shape === "original") {
-      img.style.borderRadius = "0";
-      img.style.objectFit = attrs.objectFit || attrs.fit || "contain";
-    } else {
-      img.style.borderRadius = "var(--mdui-radius-card, 12px)";
-      img.style.objectFit = attrs.objectFit || attrs.fit || "cover";
-    }
-    if (attrs.size) {
-      if (attrs.size.includes("x")) {
-        const [w, h] = attrs.size.split("x");
-        img.style.width = `${w}px`;
-        img.style.height = `${h}px`;
-      } else {
-        const s = /^\d+$/.test(attrs.size) ? `${attrs.size}px` : attrs.size;
-        img.style.width = s;
-        img.style.height = s;
-      }
-      img.style.maxWidth = "100%";
-    } else {
-      if (attrs.width) {
-        const w = attrs.width.endsWith("%") || attrs.width.endsWith("px") || attrs.width.endsWith("rem") ? attrs.width : `${attrs.width}px`;
-        img.style.width = w;
-        if ((shape === "circle" || shape === "square") && !attrs.height) {
-          img.style.height = w;
-        }
-      }
-      if (attrs.height) {
-        const h = attrs.height.endsWith("px") || attrs.height.endsWith("rem") ? attrs.height : `${attrs.height}px`;
-        img.style.height = h;
-      }
-      if (!attrs.width && !attrs.height) {
-        img.style.maxWidth = "100%";
-        img.style.height = "auto";
-      }
-    }
-    if (attrs.size || attrs.width || attrs.height) {
-      img.style.flexShrink = "0";
-    }
-    if (attrs.bleed === "true") {
-      img.classList.add("mdui-bleed");
-    }
-    return img;
-  }
-};
 
 // ../../packages/web/packages/web/src/components/MarkdownChartView.ts
-var MarkdownChartView = class {
+function escapeHtml(str) {
+  if (!str) return "";
+  return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+var MarkdownChartView = class _MarkdownChartView {
   static canHandle(style) {
     const s = style.toLowerCase().replace(/-/g, "");
     return [
@@ -6253,6 +7907,23 @@ var MarkdownChartView = class {
       "scatterchart",
       "donutchart"
     ].includes(s);
+  }
+  static positionTooltip(tooltip, leftPct, topPct) {
+    const clampedLeft = Math.max(5, Math.min(95, leftPct));
+    let transformX = "-50%";
+    let arrowLeft = "50%";
+    if (clampedLeft > 68) {
+      transformX = "-85%";
+      arrowLeft = "85%";
+    } else if (clampedLeft < 32) {
+      transformX = "-15%";
+      arrowLeft = "15%";
+    }
+    tooltip.style.left = `${clampedLeft}%`;
+    tooltip.style.top = `${topPct}%`;
+    tooltip.style.transform = `translate(${transformX}, -100%) translateY(-10px)`;
+    tooltip.style.setProperty("--arrow-left", arrowLeft);
+    tooltip.classList.add("visible");
   }
   static render(block, options) {
     const group = block.group;
@@ -6296,10 +7967,26 @@ var MarkdownChartView = class {
       const rows = dataRows.map((r) => ({
         cells: (r.children || []).map(getCellText)
       }));
-      const hasExplicitSeries = Boolean(seriesKey) || rows.length > 0 && rows[0].cells.length >= 3 && !headers.some((h) => /series/i.test(h));
+      const uniqueRowLabels = new Set(rows.map((r) => (r.cells[0] || "").trim())).size;
+      const isLongFormatThreeCol = rows.length > 0 && rows[0].cells.length === 3 && (Boolean(seriesKey) || /^series$/i.test((headers[1] || "").trim()) || isNaN(parseFloat((rows[0].cells[1] || "").replace(/[^0-9.-]/g, ""))) || uniqueRowLabels < rows.length);
+      const isWideMultiSeries = rows.length > 0 && rows[0].cells.length >= 3 && !isLongFormatThreeCol;
+      const hasExplicitSeries = Boolean(seriesKey) || isLongFormatThreeCol || isWideMultiSeries;
       const data = [];
       for (const row of rows) {
-        if (hasExplicitSeries && row.cells.length >= 3) {
+        if (isWideMultiSeries && row.cells.length >= 3) {
+          const label = row.cells[0].trim();
+          for (let colIdx = 1; colIdx < row.cells.length; colIdx++) {
+            const seriesName = (headers[colIdx] || `Series ${colIdx}`).trim();
+            const rawVal = row.cells[colIdx].trim();
+            const num = parseFloat(rawVal.replace(/[^0-9.-]/g, "")) || 0;
+            data.push({
+              label,
+              series: seriesName,
+              value: num,
+              formattedValue: rawVal
+            });
+          }
+        } else if (hasExplicitSeries && row.cells.length >= 3) {
           const label = row.cells[0].trim();
           const series = row.cells[1].trim();
           const rawVal = row.cells[2].trim();
@@ -6338,22 +8025,23 @@ var MarkdownChartView = class {
         const fraction = total > 0 ? val / total : 0;
         const percent = Math.round(fraction * 100);
         if (selectionKey) {
-          options.onStateChange(selectionKey, nextVal);
-        }
-        if (nextVal) {
-          options.onStateChange("selectedKey", nextVal);
-          options.onStateChange("selectedItem", nextVal);
-          options.onStateChange("selectedValue", val);
-          options.onStateChange("selectedTotal", total);
-          options.onStateChange("selectedFraction", fraction);
-          options.onStateChange("selectedPercent", percent);
-        } else {
-          options.onStateChange("selectedKey", "");
-          options.onStateChange("selectedItem", "");
-          options.onStateChange("selectedValue", "");
-          options.onStateChange("selectedTotal", "");
-          options.onStateChange("selectedFraction", "");
-          options.onStateChange("selectedPercent", "");
+          if (nextVal) {
+            options.onStateChange("selectedKey", nextVal);
+            options.onStateChange("selectedItem", nextVal);
+            options.onStateChange("selectedValue", val);
+            options.onStateChange("selectedTotal", total);
+            options.onStateChange("selectedFraction", fraction);
+            options.onStateChange("selectedPercent", percent);
+            options.onStateChange(selectionKey, nextVal);
+          } else {
+            options.onStateChange("selectedKey", "");
+            options.onStateChange("selectedItem", "");
+            options.onStateChange("selectedValue", "");
+            options.onStateChange("selectedTotal", "");
+            options.onStateChange("selectedFraction", "");
+            options.onStateChange("selectedPercent", "");
+            options.onStateChange(selectionKey, "");
+          }
         }
         if (triggerRaw) {
           options.onAction({
@@ -6366,7 +8054,7 @@ var MarkdownChartView = class {
         }
       };
       const normalizedStyle = style.replace(/-/g, "");
-      if (normalizedStyle === "barchart") {
+      if (normalizedStyle === "barchart" || normalizedStyle === "chart") {
         if (hasExplicitSeries && data.some((d) => d.series)) {
           chartWrapper.appendChild(this.renderMultiBarChart(data, currentSelected, isSameColor, handleItemSelect));
         } else {
@@ -6375,7 +8063,7 @@ var MarkdownChartView = class {
       } else if (normalizedStyle === "horizontalbarchart") {
         chartWrapper.appendChild(this.renderHorizontalBarChart(data, currentSelected, handleItemSelect));
       } else if (normalizedStyle === "linechart") {
-        if (headers.length >= 3 && !data.some((d) => d.series)) {
+        if (headers.length >= 3) {
           chartWrapper.appendChild(this.renderMultiLineChart(headers, rows, currentSelected, handleItemSelect));
         } else {
           chartWrapper.appendChild(this.renderLineChart(data, currentSelected, handleItemSelect));
@@ -6385,7 +8073,7 @@ var MarkdownChartView = class {
       } else if (normalizedStyle === "pointchart" || normalizedStyle === "scatterchart") {
         chartWrapper.appendChild(this.renderPointChart(data, currentSelected, handleItemSelect));
       } else if (normalizedStyle === "piechart" || normalizedStyle === "donutchart") {
-        chartWrapper.appendChild(this.renderPieChart(data, currentSelected, handleItemSelect));
+        chartWrapper.appendChild(this.renderPieChart(data, currentSelected, handleItemSelect, normalizedStyle === "donutchart"));
       } else if (normalizedStyle === "progresschart") {
         chartWrapper.appendChild(this.renderProgressChart(data, currentSelected, handleItemSelect));
       }
@@ -6446,12 +8134,14 @@ var MarkdownChartView = class {
     svg.appendChild(defs);
     const tooltip = document.createElement("div");
     tooltip.className = "mdui-chart-tooltip";
+    tooltip.style.pointerEvents = "none";
     wrap.appendChild(tooltip);
     const updateTooltip = (point, barX, barY) => {
       const pct = (point.value / total * 100).toFixed(1);
-      const valStr = Number.isFinite(point.value) ? point.value.toLocaleString() : point.formattedValue;
+      const valStr = escapeHtml(point.formattedValue || (Number.isFinite(point.value) ? point.value.toLocaleString() : String(point.value)));
+      const safeLabel = escapeHtml(point.label);
       tooltip.innerHTML = `
-        <div class="mdui-chart-tooltip-header">${point.label}</div>
+        <div class="mdui-chart-tooltip-header">${safeLabel}</div>
         <div class="mdui-chart-tooltip-body">
           <span class="mdui-chart-tooltip-val">${valStr}</span>
           <span class="mdui-chart-tooltip-badge">${pct}%</span>
@@ -6459,9 +8149,7 @@ var MarkdownChartView = class {
       `;
       const leftPct = (barX + 20) / svgWidth * 100;
       const topPct = barY / svgHeight * 100;
-      tooltip.style.left = `${leftPct}%`;
-      tooltip.style.top = `${topPct}%`;
-      tooltip.classList.add("visible");
+      _MarkdownChartView.positionTooltip(tooltip, leftPct, topPct);
     };
     const hideTooltip = () => {
       tooltip.classList.remove("visible");
@@ -6481,7 +8169,9 @@ var MarkdownChartView = class {
       hitRect.setAttribute("y", "10");
       hitRect.setAttribute("width", "60");
       hitRect.setAttribute("height", "200");
-      hitRect.setAttribute("fill", "transparent");
+      hitRect.setAttribute("fill", "rgba(0, 0, 0, 0.001)");
+      hitRect.setAttribute("pointer-events", "all");
+      hitRect.style.pointerEvents = "all";
       g.appendChild(hitRect);
       const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
       rect.setAttribute("x", String(x));
@@ -6491,6 +8181,7 @@ var MarkdownChartView = class {
       rect.setAttribute("rx", "6");
       rect.setAttribute("fill", isSelected ? "url(#barGradActive)" : "url(#barGrad)");
       rect.setAttribute("class", "mdui-chart-bar");
+      rect.style.pointerEvents = "none";
       g.appendChild(rect);
       const valText = document.createElementNS("http://www.w3.org/2000/svg", "text");
       valText.setAttribute("x", String(x + 20));
@@ -6500,6 +8191,7 @@ var MarkdownChartView = class {
       valText.setAttribute("font-size", "11");
       valText.setAttribute("font-weight", "600");
       valText.setAttribute("class", "mdui-chart-val");
+      valText.style.pointerEvents = "none";
       valText.textContent = d.formattedValue;
       g.appendChild(valText);
       const lines = this.wrapChartLabel(d.label, 9);
@@ -6511,6 +8203,7 @@ var MarkdownChartView = class {
       lblText.setAttribute("class", `mdui-chart-label ${isSelected ? "active" : ""}`);
       lblText.setAttribute("font-size", "11");
       lblText.setAttribute("font-weight", isSelected ? "700" : "500");
+      lblText.style.pointerEvents = "none";
       lines.forEach((lineStr, lineIdx) => {
         const tspan = document.createElementNS("http://www.w3.org/2000/svg", "tspan");
         tspan.setAttribute("x", String(x + 20));
@@ -6573,10 +8266,13 @@ var MarkdownChartView = class {
       row.appendChild(track);
       row.appendChild(valSpan);
       row.addEventListener("click", () => {
-        if (selected === d.label) {
-          onSelect("");
-        } else {
-          onSelect(d.label);
+        const wasActive = row.classList.contains("active");
+        wrap.querySelectorAll(".mdui-hbar-row").forEach((r) => r.classList.remove("active"));
+        if (!wasActive) {
+          row.classList.add("active");
+        }
+        if (onSelect) {
+          onSelect(wasActive ? "" : d.label);
         }
       });
       wrap.appendChild(row);
@@ -6621,6 +8317,7 @@ var MarkdownChartView = class {
     svg.appendChild(crosshair);
     const tooltip = document.createElement("div");
     tooltip.className = "mdui-chart-tooltip mdui-chart-line-tooltip";
+    tooltip.style.pointerEvents = "none";
     wrap.appendChild(tooltip);
     const circles = [];
     const colWidth = points.length > 1 ? (width - padding * 2) / (points.length - 1) : 40;
@@ -6657,17 +8354,17 @@ var MarkdownChartView = class {
         crosshair.style.opacity = "1";
         circle.setAttribute("r", "7");
         circle.classList.add("hovered");
+        const safeLabel = escapeHtml(p.label);
+        const safeVal = escapeHtml(p.formattedValue || (Number.isFinite(p.value) ? p.value.toLocaleString() : String(p.value)));
         tooltip.innerHTML = `
-          <div class="mdui-chart-tooltip-header">${p.label}</div>
+          <div class="mdui-chart-tooltip-header">${safeLabel}</div>
           <div class="mdui-chart-tooltip-body">
-            <span class="mdui-chart-tooltip-val">${p.formattedValue || p.value.toLocaleString()}</span>
+            <span class="mdui-chart-tooltip-val">${safeVal}</span>
           </div>
         `;
         const leftPct = p.x / width * 100;
         const topPct = p.y / height * 100;
-        tooltip.style.left = `${leftPct}%`;
-        tooltip.style.top = `${topPct}%`;
-        tooltip.classList.add("visible");
+        _MarkdownChartView.positionTooltip(tooltip, leftPct, topPct);
       });
       hitRect.addEventListener("mouseleave", () => {
         crosshair.style.opacity = "0";
@@ -6737,6 +8434,7 @@ var MarkdownChartView = class {
     svg.appendChild(crosshair);
     const tooltip = document.createElement("div");
     tooltip.className = "mdui-chart-tooltip mdui-chart-line-tooltip";
+    tooltip.style.pointerEvents = "none";
     wrap.appendChild(tooltip);
     const s1Circles = [];
     const s2Circles = [];
@@ -6798,18 +8496,23 @@ var MarkdownChartView = class {
           const diffPct = (diff / v1 * 100).toFixed(1);
           growthBadge = `<span class="mdui-chart-tooltip-badge">${Number(diffPct) >= 0 ? "+" : ""}${diffPct}%</span>`;
         }
+        const safeLabel = escapeHtml(monthLabel);
+        const safeS1 = escapeHtml(s1Name);
+        const safeS2 = escapeHtml(s2Name);
+        const safeV1 = escapeHtml(v1Str);
+        const safeV2 = escapeHtml(v2Str);
         tooltip.innerHTML = `
-          <div class="mdui-chart-tooltip-header">${monthLabel}</div>
+          <div class="mdui-chart-tooltip-header">${safeLabel}</div>
           <div class="mdui-chart-tooltip-multiline">
             <div class="mdui-chart-tooltip-row">
               <span class="legend-dot dashed"></span>
-              <span class="series-name">${s1Name}:</span>
-              <span class="series-val">${v1Str}</span>
+              <span class="series-name">${safeS1}:</span>
+              <span class="series-val">${safeV1}</span>
             </div>
             <div class="mdui-chart-tooltip-row">
               <span class="legend-dot emerald"></span>
-              <span class="series-name">${s2Name}:</span>
-              <span class="series-val highlight">${v2Str}</span>
+              <span class="series-name">${safeS2}:</span>
+              <span class="series-val highlight">${safeV2}</span>
               ${growthBadge}
             </div>
           </div>
@@ -6817,9 +8520,7 @@ var MarkdownChartView = class {
         const leftPct = x / width * 100;
         const topY = Math.min(s1Points[i].y, s2Points[i].y);
         const topPct = topY / height * 100;
-        tooltip.style.left = `${leftPct}%`;
-        tooltip.style.top = `${topPct}%`;
-        tooltip.classList.add("visible");
+        _MarkdownChartView.positionTooltip(tooltip, leftPct, topPct);
       });
       hitRect.addEventListener("mouseleave", () => {
         crosshair.style.opacity = "0";
@@ -6852,16 +8553,16 @@ var MarkdownChartView = class {
     const legend = document.createElement("div");
     legend.className = "mdui-chart-legend";
     legend.innerHTML = `
-      <span class="legend-item"><span class="legend-dot dashed"></span> ${s1Name}</span>
-      <span class="legend-item"><span class="legend-dot emerald"></span> ${s2Name}</span>
+      <span class="legend-item"><span class="legend-dot dashed"></span> ${escapeHtml(s1Name)}</span>
+      <span class="legend-item"><span class="legend-dot emerald"></span> ${escapeHtml(s2Name)}</span>
     `;
     wrap.appendChild(legend);
     wrap.appendChild(svg);
     return wrap;
   }
-  static renderPieChart(data, selected, onSelect) {
+  static renderPieChart(data, selected, onSelect, isDonut = false) {
     const wrap = document.createElement("div");
-    wrap.className = "mdui-chart-pie-container";
+    wrap.className = `mdui-chart-pie-container ${isDonut ? "mdui-chart-donut" : "mdui-chart-pie"}`;
     const colors = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899"];
     const total = data.reduce((acc, d) => acc + d.value, 0) || 1;
     let cumulativePercent = 0;
@@ -6880,27 +8581,32 @@ var MarkdownChartView = class {
     const size = 180;
     const center = size / 2;
     const radius = 70;
-    const innerRadius = 45;
+    const innerRadius = isDonut ? 45 : 0;
     const hasSelection = Boolean(selected);
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
-    svg.setAttribute("class", `mdui-chart-donut-svg ${hasSelection ? "mdui-chart-has-selection" : ""}`);
+    svg.setAttribute("class", `mdui-chart-donut-svg ${isDonut ? "" : "mdui-chart-pie-svg"} ${hasSelection ? "mdui-chart-has-selection" : ""}`.trim());
     const slicePaths = [];
     slices.forEach((s) => {
       const x1 = center + radius * Math.cos(s.startAngle);
       const y1 = center + radius * Math.sin(s.startAngle);
       const x2 = center + radius * Math.cos(s.endAngle);
       const y2 = center + radius * Math.sin(s.endAngle);
-      const ix1 = center + innerRadius * Math.cos(s.endAngle);
-      const iy1 = center + innerRadius * Math.sin(s.endAngle);
-      const ix2 = center + innerRadius * Math.cos(s.startAngle);
-      const iy2 = center + innerRadius * Math.sin(s.startAngle);
       const largeArc = s.endAngle - s.startAngle > Math.PI ? 1 : 0;
-      const pathD = `M ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} L ${ix1} ${iy1} A ${innerRadius} ${innerRadius} 0 ${largeArc} 0 ${ix2} ${iy2} Z`;
+      let pathD;
+      if (isDonut && innerRadius > 0) {
+        const ix1 = center + innerRadius * Math.cos(s.endAngle);
+        const iy1 = center + innerRadius * Math.sin(s.endAngle);
+        const ix2 = center + innerRadius * Math.cos(s.startAngle);
+        const iy2 = center + innerRadius * Math.sin(s.startAngle);
+        pathD = `M ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} L ${ix1} ${iy1} A ${innerRadius} ${innerRadius} 0 ${largeArc} 0 ${ix2} ${iy2} Z`;
+      } else {
+        pathD = `M ${center} ${center} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`;
+      }
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
       path.setAttribute("d", pathD);
       path.setAttribute("fill", s.color);
-      path.setAttribute("class", `mdui-donut-slice ${selected === s.label ? "active" : ""}`);
+      path.setAttribute("class", `mdui-donut-slice ${isDonut ? "" : "mdui-pie-slice"} ${selected === s.label ? "active" : ""}`.trim());
       path.style.cursor = "pointer";
       path.style.transition = "transform 0.2s, opacity 0.2s";
       slicePaths.push(path);
@@ -6918,9 +8624,11 @@ var MarkdownChartView = class {
     centerVal.setAttribute("y", String(center + 14));
     centerVal.setAttribute("text-anchor", "middle");
     centerVal.setAttribute("class", "mdui-donut-center-val");
-    centerGroup.appendChild(centerLabel);
-    centerGroup.appendChild(centerVal);
-    svg.appendChild(centerGroup);
+    if (isDonut) {
+      centerGroup.appendChild(centerLabel);
+      centerGroup.appendChild(centerVal);
+      svg.appendChild(centerGroup);
+    }
     const updateCenter = (label, val) => {
       centerLabel.textContent = label;
       centerVal.textContent = val;
@@ -6968,11 +8676,18 @@ var MarkdownChartView = class {
       const item = document.createElement("div");
       item.className = `mdui-pie-legend-item ${isSelected ? "active" : ""}`;
       item.style.cursor = "pointer";
-      item.innerHTML = `
-        <span class="legend-color-box" style="background:${colors[i % colors.length]}"></span>
-        <span class="legend-name">${d.label}</span>
-        <span class="legend-val">${d.formattedValue}</span>
-      `;
+      const colorBox = document.createElement("span");
+      colorBox.className = "legend-color-box";
+      colorBox.style.background = colors[i % colors.length];
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "legend-name";
+      nameSpan.textContent = d.label;
+      const valSpan = document.createElement("span");
+      valSpan.className = "legend-val";
+      valSpan.textContent = d.formattedValue;
+      item.appendChild(colorBox);
+      item.appendChild(nameSpan);
+      item.appendChild(valSpan);
       item.addEventListener("click", () => {
         if (selected === d.label) {
           onSelect("");
@@ -7059,6 +8774,7 @@ var MarkdownChartView = class {
     `;
     const tooltip = document.createElement("div");
     tooltip.className = "mdui-chart-tooltip mdui-chart-line-tooltip";
+    tooltip.style.pointerEvents = "none";
     wrap.appendChild(tooltip);
     points.forEach((p) => {
       const isSelected = selected === p.label;
@@ -7079,15 +8795,17 @@ var MarkdownChartView = class {
       text.textContent = p.label;
       svg.appendChild(text);
       circle.addEventListener("mouseenter", () => {
+        const safeLabel = escapeHtml(p.label);
+        const safeVal = escapeHtml(String(p.value));
         tooltip.innerHTML = `
-          <div class="mdui-chart-tooltip-header">${p.label}</div>
+          <div class="mdui-chart-tooltip-header">${safeLabel}</div>
           <div class="mdui-chart-tooltip-body">
-            <span class="mdui-chart-tooltip-val">${p.value} ms</span>
+            <span class="mdui-chart-tooltip-val">${safeVal} ms</span>
           </div>
         `;
-        tooltip.style.left = `${p.x / width * 100}%`;
-        tooltip.style.top = `${p.y / height * 100}%`;
-        tooltip.classList.add("visible");
+        const leftPct = p.x / width * 100;
+        const topPct = p.y / height * 100;
+        _MarkdownChartView.positionTooltip(tooltip, leftPct, topPct);
       });
       circle.addEventListener("mouseleave", () => {
         tooltip.classList.remove("visible");
@@ -7132,6 +8850,7 @@ var MarkdownChartView = class {
     }
     const tooltip = document.createElement("div");
     tooltip.className = "mdui-chart-tooltip";
+    tooltip.style.pointerEvents = "none";
     wrap.appendChild(tooltip);
     points.forEach((p) => {
       const isSelected = selected === p.label;
@@ -7152,15 +8871,17 @@ var MarkdownChartView = class {
       text.textContent = `${p.label}%`;
       svg.appendChild(text);
       circle.addEventListener("mouseenter", () => {
+        const safeLabel = escapeHtml(p.label);
+        const safeVal = escapeHtml(String(p.value));
         tooltip.innerHTML = `
-          <div class="mdui-chart-tooltip-header">Load: ${p.label}%</div>
+          <div class="mdui-chart-tooltip-header">Load: ${safeLabel}%</div>
           <div class="mdui-chart-tooltip-body">
-            <span class="mdui-chart-tooltip-val">Efficiency: ${p.value}%</span>
+            <span class="mdui-chart-tooltip-val">Efficiency: ${safeVal}%</span>
           </div>
         `;
-        tooltip.style.left = `${p.x / width * 100}%`;
-        tooltip.style.top = `${p.y / height * 100}%`;
-        tooltip.classList.add("visible");
+        const leftPct = p.x / width * 100;
+        const topPct = p.y / height * 100;
+        _MarkdownChartView.positionTooltip(tooltip, leftPct, topPct);
       });
       circle.addEventListener("mouseleave", () => {
         tooltip.classList.remove("visible");
@@ -7191,10 +8912,30 @@ var MarkdownChartView = class {
     svg.setAttribute("class", "mdui-chart-svg");
     const tooltip = document.createElement("div");
     tooltip.className = "mdui-chart-tooltip";
+    tooltip.style.pointerEvents = "none";
     wrap.appendChild(tooltip);
+    const updateTooltip = (item, label, sName, barX, barY, barW) => {
+      const val = item.value;
+      const valDisplay = escapeHtml(item.formattedValue || (Number.isFinite(val) ? val.toLocaleString() : String(val)));
+      const safeLabel = escapeHtml(label);
+      const safeSName = escapeHtml(sName);
+      tooltip.innerHTML = `
+        <div class="mdui-chart-tooltip-header">${safeLabel} (${safeSName})</div>
+        <div class="mdui-chart-tooltip-body">
+          <span class="mdui-chart-tooltip-val">${valDisplay}</span>
+        </div>
+      `;
+      const leftPct = (barX + barW / 2) / svgWidth * 100;
+      const topPct = barY / svgHeight * 100;
+      _MarkdownChartView.positionTooltip(tooltip, leftPct, topPct);
+    };
+    const hideTooltip = () => {
+      tooltip.classList.remove("visible");
+    };
     const groupWidth = (svgWidth - paddingLeft - 20) / labels.length;
     const barWidth = Math.max(14, (groupWidth - 16) / seriesNames.length);
     const colors = isSameColor ? ["rgba(59, 130, 246, 0.55)", "rgba(37, 99, 235, 1.0)"] : ["#3b82f6", "#10b981", "#f59e0b", "#ec4899"];
+    const allBarGroups = [];
     labels.forEach((label, lIdx) => {
       const groupX = paddingLeft + lIdx * groupWidth;
       const isSelected = selected === label;
@@ -7203,46 +8944,73 @@ var MarkdownChartView = class {
       labelText.setAttribute("y", String(svgHeight - 12));
       labelText.setAttribute("text-anchor", "middle");
       labelText.setAttribute("class", `mdui-chart-x-label ${isSelected ? "active" : ""}`);
+      labelText.style.pointerEvents = "none";
       labelText.textContent = label;
       svg.appendChild(labelText);
       seriesNames.forEach((sName, sIdx) => {
         const item = data.find((d) => d.label === label && d.series === sName);
         if (!item) return;
         const val = item.value;
-        const barH = val / maxVal * chartHeight;
+        const barH = Math.max(6, val / maxVal * chartHeight);
         const barX = groupX + sIdx * barWidth;
         const barY = svgHeight - paddingBottom - barH;
+        const seriesColor = colors[sIdx % colors.length];
+        const barG = document.createElementNS("http://www.w3.org/2000/svg", "g");
+        barG.setAttribute("class", `mdui-bar-group ${isSelected ? "active" : ""}`);
+        barG.style.cursor = "pointer";
+        allBarGroups.push(barG);
+        const hitRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        hitRect.setAttribute("x", String(barX));
+        hitRect.setAttribute("y", "10");
+        hitRect.setAttribute("width", String(barWidth));
+        hitRect.setAttribute("height", String(svgHeight - paddingBottom - 10));
+        hitRect.setAttribute("fill", "rgba(0, 0, 0, 0.001)");
+        hitRect.setAttribute("pointer-events", "all");
+        hitRect.style.pointerEvents = "all";
+        barG.appendChild(hitRect);
         const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
         rect.setAttribute("x", String(barX));
         rect.setAttribute("y", String(barY));
-        rect.setAttribute("width", String(barWidth - 4));
+        rect.setAttribute("width", String(Math.max(4, barWidth - 4)));
         rect.setAttribute("height", String(barH));
         rect.setAttribute("rx", "4");
-        rect.setAttribute("fill", isSelected ? "#10b981" : colors[sIdx % colors.length]);
-        rect.setAttribute("class", "mdui-chart-bar");
-        rect.style.cursor = "pointer";
-        rect.style.transition = "all 0.2s ease";
-        rect.addEventListener("mouseenter", () => {
-          tooltip.innerHTML = `
-            <div class="mdui-chart-tooltip-header">${label} (${sName})</div>
-            <div class="mdui-chart-tooltip-body">
-              <span class="mdui-chart-tooltip-val">$${val}M</span>
-            </div>
-          `;
-          tooltip.style.left = `${(barX + barWidth / 2) / svgWidth * 100}%`;
-          tooltip.style.top = `${barY / svgHeight * 100}%`;
-          tooltip.classList.add("visible");
-        });
-        rect.addEventListener("mouseleave", () => {
-          tooltip.classList.remove("visible");
-        });
-        rect.addEventListener("click", (e) => {
+        rect.setAttribute("fill", seriesColor);
+        rect.setAttribute("class", `mdui-chart-bar ${isSelected ? "active" : ""}`);
+        rect.style.pointerEvents = "none";
+        rect.style.transition = "opacity 0.2s ease, filter 0.2s ease, stroke 0.2s ease";
+        barG.appendChild(rect);
+        const show = () => {
+          updateTooltip(item, label, sName, barX, barY, barWidth);
+        };
+        barG.addEventListener("mouseenter", show);
+        barG.addEventListener("mouseleave", hideTooltip);
+        barG.addEventListener("touchstart", () => {
+          show();
+        }, { passive: true });
+        barG.addEventListener("click", (e) => {
           e.stopPropagation();
-          if (onSelect) onSelect(label);
+          const isCurrentlyActive = barG.classList.contains("active");
+          allBarGroups.forEach((grp) => {
+            grp.classList.remove("active");
+            grp.querySelector(".mdui-chart-bar")?.classList.remove("active");
+          });
+          if (isCurrentlyActive) {
+            svg.classList.remove("mdui-chart-has-selection");
+            hideTooltip();
+            if (onSelect) onSelect("");
+          } else {
+            barG.classList.add("active");
+            rect.classList.add("active");
+            svg.classList.add("mdui-chart-has-selection");
+            show();
+            if (onSelect) onSelect(label);
+          }
         });
-        svg.appendChild(rect);
+        svg.appendChild(barG);
       });
     });
+    svg.addEventListener("mouseleave", hideTooltip);
+    wrap.addEventListener("mouseleave", hideTooltip);
     wrap.appendChild(svg);
     return wrap;
   }
@@ -7343,11 +9111,26 @@ var MarkdownCarouselView = class {
 };
 
 // ../../packages/web/packages/web/src/components/MarkdownBlockView.ts
-var MarkdownBlockView = class {
+function isSafeUrl(url) {
+  if (!url) return false;
+  const cleaned = url.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  const lower = cleaned.toLowerCase();
+  if (lower === "#" || lower === "" || lower === "about:blank") return false;
+  if (cleaned.startsWith("/") && !cleaned.startsWith("//") || cleaned.startsWith("./") || cleaned.startsWith("../") || cleaned.startsWith("?") || cleaned.startsWith("#") && cleaned.length > 1) {
+    return true;
+  }
+  try {
+    const parsed = new URL(cleaned);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:" || parsed.protocol === "tel:";
+  } catch {
+    return !cleaned.includes(":");
+  }
+}
+var MarkdownBlockView = class _MarkdownBlockView {
   static renderBlock(options) {
     const { block, state, onStateChange, onAction, registry, theme } = options;
     if (registry) {
-      const override = registry.getOverride(block.kind);
+      const override = registry.getOverride(block.kind) || (block.kind === "codeBlock" ? registry.getOverride("code") : void 0);
       if (override) {
         const rendered = override({
           block,
@@ -7377,7 +9160,13 @@ var MarkdownBlockView = class {
         const heading = document.createElement(`h${level}`);
         const headingKey = `heading${level}`;
         const customHeadingClass = classNames[headingKey] || classNames.heading;
-        heading.className = `mdui-heading mdui-h${level} ${customHeadingClass || ""}`.trim();
+        const inlineClass = block.attributes?.customClass ? String(block.attributes.customClass) : "";
+        heading.className = `mdui-heading mdui-h${level} ${customHeadingClass || ""} ${inlineClass}`.trim();
+        const rawText = block.spans ? block.spans.map((s) => s.content || "").join(" ").trim() : "";
+        if (rawText) {
+          const slug = rawText.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
+          if (slug) heading.id = slug;
+        }
         heading.appendChild(this.renderSpans(block.spans, state, actionHandler));
         return heading;
       }
@@ -7406,6 +9195,8 @@ var MarkdownBlockView = class {
         return bq;
       }
       case "codeBlock": {
+        const wrapper = document.createElement("div");
+        wrapper.className = "mdui-code-wrapper";
         const pre = document.createElement("pre");
         pre.className = `mdui-code-block ${classNames.codeBlock || ""}`.trim();
         const code = document.createElement("code");
@@ -7414,7 +9205,32 @@ var MarkdownBlockView = class {
         }
         code.textContent = block.rawText || "";
         pre.appendChild(code);
-        return pre;
+        wrapper.appendChild(pre);
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "mdui-code-copy-btn";
+        copyBtn.setAttribute("aria-label", "Copy code to clipboard");
+        copyBtn.setAttribute("title", "Copy code");
+        copyBtn.innerHTML = '<span class="mdui-code-copy-icon">\u{1F4CB}</span>';
+        copyBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const text = block.rawText || "";
+          if (typeof navigator !== "undefined" && navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(text).catch(() => {
+              _MarkdownBlockView.copyToClipboardFallback(text);
+            });
+          } else {
+            _MarkdownBlockView.copyToClipboardFallback(text);
+          }
+          copyBtn.innerHTML = '<span class="mdui-code-copy-icon">\u2713</span>';
+          copyBtn.classList.add("mdui-copied");
+          setTimeout(() => {
+            copyBtn.innerHTML = '<span class="mdui-code-copy-icon">\u{1F4CB}</span>';
+            copyBtn.classList.remove("mdui-copied");
+          }, 1500);
+        });
+        wrapper.appendChild(copyBtn);
+        return wrapper;
       }
       case "table": {
         return MarkdownTableView.render(
@@ -7504,8 +9320,13 @@ var MarkdownBlockView = class {
         const alias = block.loopAlias || "item";
         for (let idx = 0; idx < list.length; idx++) {
           const item = list[idx];
-          const localState = { ...state, [alias]: item };
-          if (item && typeof item === "object") {
+          const isObj = item !== null && typeof item === "object" && !Array.isArray(item);
+          const localState = {
+            ...state,
+            ...isObj ? item : {},
+            [alias]: item
+          };
+          if (isObj) {
             for (const [k, v] of Object.entries(item)) {
               localState[`${alias}.${k}`] = v;
             }
@@ -7520,8 +9341,10 @@ var MarkdownBlockView = class {
             isEven: idx % 2 === 0,
             isOdd: idx % 2 !== 0
           };
+          localState["$loop"] = meta;
           for (const [mk, mv] of Object.entries(meta)) {
             localState[`loop-metadata.${mk}`] = mv;
+            localState[`$loop.${mk}`] = mv;
             localState[`$${mk}`] = mv;
           }
           localState["$index"] = idx;
@@ -7712,18 +9535,24 @@ var MarkdownBlockView = class {
       }
       if (lowerCompounds.includes("row") && !archetypeClass.includes("mdui-row")) archetypeClass += " mdui-row";
       if (lowerCompounds.includes("flow") && !archetypeClass.includes("mdui-flow")) archetypeClass += " mdui-flow";
-      if (lowerCompounds.includes("grid") && !archetypeClass.includes("mdui-grid")) {
-        archetypeClass += " mdui-grid";
-        if (group?.attributes?.columns) {
-          container.style.gridTemplateColumns = `repeat(${group.attributes.columns}, minmax(0, 1fr))`;
-        }
-      }
+      if (lowerCompounds.includes("grid") && !archetypeClass.includes("mdui-grid")) archetypeClass += " mdui-grid";
       if (lowerCompounds.includes("column") && !archetypeClass.includes("mdui-column")) archetypeClass += " mdui-column";
       if (lowerCompounds.includes("auto") && !archetypeClass.includes("mdui-auto")) archetypeClass += " mdui-auto";
     }
     const customOverrideClass = classNames[style] || classNames.group || "";
     container.className = `${archetypeClass} ${customOverrideClass}`.trim();
-    if (group?.id) container.id = group.id;
+    if (group?.id) {
+      container.id = group.id;
+      container.classList.add(group.id);
+    }
+    if (style && style !== "plain") {
+      container.setAttribute("data-style", style);
+    }
+    const customStyleAttr = group?.attributes?.style || block.attributes?.style;
+    if (customStyleAttr) {
+      container.setAttribute("data-custom-style", customStyleAttr);
+      container.classList.add(customStyleAttr);
+    }
     if (block.children) {
       for (const child of block.children) {
         container.appendChild(this.renderBlock({ ...options, block: child }));
@@ -7814,30 +9643,24 @@ var MarkdownBlockView = class {
         case "code": {
           const code = document.createElement("code");
           code.className = "mdui-inline-code";
-          code.textContent = span.content || "";
+          const text = span.content || "";
+          if (text.includes("{{") && text.includes("}}")) {
+            code.textContent = text.replace(/\{\{([^}]+)\}\}/g, (fullMatch, expr) => {
+              const res = TemplateInterpolator.evaluateExpression(expr.trim(), state);
+              return res !== "" && res !== void 0 && res !== null ? res : fullMatch;
+            });
+          } else {
+            code.textContent = text;
+          }
           frag.appendChild(code);
           break;
         }
         case "interpolation": {
           const interpolatedText = TemplateInterpolator.evaluateExpression(span.content, state);
-          if (span.fontStyle || span.colorName) {
+          if (span.fontStyle || span.colorName || span.bgColor) {
             const spanEl = document.createElement("span");
             spanEl.className = "mdui-custom-style";
-            if (span.fontStyle) {
-              spanEl.classList.add(`mdui-font-${span.fontStyle.toLowerCase()}`);
-              if (span.fontStyle.toLowerCase() === "title") {
-                spanEl.style.fontSize = "1.5rem";
-                spanEl.style.fontWeight = "700";
-              } else if (span.fontStyle.toLowerCase() === "headline") {
-                spanEl.style.fontSize = "1.125rem";
-                spanEl.style.fontWeight = "600";
-              } else if (span.fontStyle.toLowerCase() === "bold") {
-                spanEl.style.fontWeight = "700";
-              }
-            }
-            if (span.colorName) {
-              spanEl.style.color = `var(--mdui-color-${span.colorName.toLowerCase()}, ${span.colorName})`;
-            }
+            this.applySpanStyle(spanEl, span);
             spanEl.textContent = interpolatedText;
             frag.appendChild(spanEl);
           } else {
@@ -7848,19 +9671,7 @@ var MarkdownBlockView = class {
         case "customStyle": {
           const spanEl = document.createElement("span");
           spanEl.className = "mdui-custom-style";
-          if (span.fontStyle) {
-            spanEl.classList.add(`mdui-font-${span.fontStyle.toLowerCase()}`);
-            if (span.fontStyle.toLowerCase() === "title") {
-              spanEl.style.fontSize = "1.5rem";
-              spanEl.style.fontWeight = "700";
-            } else if (span.fontStyle.toLowerCase() === "headline") {
-              spanEl.style.fontSize = "1.125rem";
-              spanEl.style.fontWeight = "600";
-            }
-          }
-          if (span.colorName) {
-            spanEl.style.color = `var(--mdui-color-${span.colorName.toLowerCase()}, ${span.colorName})`;
-          }
+          this.applySpanStyle(spanEl, span);
           if (span.children && span.children.length > 0) {
             spanEl.appendChild(this.renderSpans(span.children, state, actionHandler));
           } else {
@@ -7875,11 +9686,15 @@ var MarkdownBlockView = class {
             frag.appendChild(btn);
           } else {
             const a = document.createElement("a");
-            a.href = span.url || "#";
-            a.textContent = span.content;
-            if (!span.url || span.url === "#" || span.url.startsWith("javascript:")) {
+            const rawUrl = span.url || "";
+            if (isSafeUrl(rawUrl)) {
+              a.href = rawUrl;
+            } else {
+              a.href = "#";
+              a.setAttribute("aria-disabled", "true");
               a.addEventListener("click", (e) => e.preventDefault());
             }
+            a.textContent = span.content;
             frag.appendChild(a);
           }
           break;
@@ -7896,6 +9711,72 @@ var MarkdownBlockView = class {
       }
     }
     return frag;
+  }
+  static applySpanStyle(spanEl, span) {
+    if (span.fontStyle) {
+      const tokens = span.fontStyle.split(/\s+/).filter(Boolean);
+      for (const token of tokens) {
+        const lower = token.toLowerCase();
+        spanEl.classList.add(`mdui-font-${lower}`);
+        if (lower === "title") {
+          spanEl.style.fontSize = "1.5rem";
+          spanEl.style.fontWeight = "700";
+        } else if (lower === "headline") {
+          spanEl.style.fontSize = "1.125rem";
+          spanEl.style.fontWeight = "600";
+        } else if (lower === "subheadline") {
+          spanEl.style.fontSize = "0.875rem";
+        } else if (lower === "footnote") {
+          spanEl.style.fontSize = "0.8rem";
+        } else if (lower === "caption") {
+          spanEl.style.fontSize = "0.75rem";
+        } else if (lower === "bold") {
+          spanEl.style.fontWeight = "700";
+        } else if (lower === "semibold") {
+          spanEl.style.fontWeight = "600";
+        } else if (lower === "italic") {
+          spanEl.style.fontStyle = "italic";
+        }
+      }
+    }
+    if (span.colorName && !span.colorName.startsWith("#")) {
+      const token = span.colorName.toLowerCase();
+      spanEl.style.color = `var(--mdui-color-${token}, ${span.colorName})`;
+    }
+    if (span.bgColor && !span.bgColor.startsWith("#")) {
+      const token = span.bgColor.toLowerCase();
+      spanEl.style.backgroundColor = `var(--mdui-color-${token}-bg, var(--mdui-color-${token}, ${span.bgColor}))`;
+    }
+  }
+  static copyToClipboardFallback(text) {
+    if (typeof document === "undefined") return;
+    const scrollY = window.scrollY || document.documentElement?.scrollTop || document.body?.scrollTop || 0;
+    const scrollX = window.scrollX || document.documentElement?.scrollLeft || document.body?.scrollLeft || 0;
+    const textArea = document.createElement("textarea");
+    textArea.value = text;
+    textArea.setAttribute("readonly", "");
+    textArea.style.position = "fixed";
+    textArea.style.top = `${scrollY}px`;
+    textArea.style.left = `${scrollX}px`;
+    textArea.style.width = "1px";
+    textArea.style.height = "1px";
+    textArea.style.padding = "0";
+    textArea.style.border = "none";
+    textArea.style.outline = "none";
+    textArea.style.background = "transparent";
+    textArea.style.opacity = "0.01";
+    textArea.style.pointerEvents = "none";
+    document.body.appendChild(textArea);
+    textArea.focus({ preventScroll: true });
+    textArea.select();
+    try {
+      document.execCommand("copy");
+    } catch {
+    }
+    document.body.removeChild(textArea);
+    if (typeof window !== "undefined" && (window.scrollY !== scrollY || window.scrollX !== scrollX)) {
+      window.scrollTo(scrollX, scrollY);
+    }
   }
 };
 
@@ -8135,6 +10016,10 @@ var MarkdownCustomStyleRegistry = class {
   has(styleName) {
     return this.customRenderers.has(styleName.toLowerCase());
   }
+  clear() {
+    this.customRenderers.clear();
+    this.elementOverrides.clear();
+  }
 };
 var globalCustomStyleRegistry = new MarkdownCustomStyleRegistry();
 
@@ -8154,6 +10039,9 @@ var MarkdownView = class extends HTMLElement {
   parser = new MarkdownSAXParser();
   cachedBlocks = [];
   isRendering = false;
+  resetScroll = false;
+  _isUserTouching = false;
+  activeTimers = [];
   constructor() {
     super();
   }
@@ -8166,6 +10054,70 @@ var MarkdownView = class extends HTMLElement {
       this.reparseAndRender();
     }
   }
+  _streamRafId = null;
+  /**
+   * Appends an incremental token chunk during streaming.
+   * Progressively parses and updates the DOM at 60fps with automatic fence balancing.
+   */
+  appendStreamChunk(chunk) {
+    this._content = (this._content || "") + chunk;
+    this.scheduleStreamRender();
+  }
+  /**
+   * Sets the current cumulative streaming content buffer.
+   */
+  setStreamContent(partialMarkdown) {
+    this._content = partialMarkdown;
+    this.scheduleStreamRender();
+  }
+  /**
+   * Concludes active streaming and renders the complete, finalized document.
+   */
+  endStream(finalMarkdown) {
+    if (this._streamRafId !== null) {
+      if (typeof cancelAnimationFrame !== "undefined") {
+        cancelAnimationFrame(this._streamRafId);
+      }
+      this._streamRafId = null;
+    }
+    if (finalMarkdown !== void 0) {
+      this._content = finalMarkdown;
+    }
+    this.reparseAndRender();
+  }
+  scheduleStreamRender() {
+    if (this._streamRafId !== null) return;
+    const raf = typeof requestAnimationFrame !== "undefined" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    this._streamRafId = raf(() => {
+      this._streamRafId = null;
+      if (!this._content) return;
+      const balanced = MarkdownSAXParser.balanceStreamingFences(this._content);
+      this.parser.setVariables(this._values);
+      this.cachedBlocks = this.parser.parseToBlocks(balanced);
+      this.render();
+    });
+  }
+  handleWindowStreamMessage = (e) => {
+    if (!e.data || typeof e.data !== "object") return;
+    const streamMode = this.getAttribute("allow-window-stream");
+    if (streamMode === null || streamMode === "false") return;
+    const allowedOrigin = this.getAttribute("stream-origin");
+    if (allowedOrigin) {
+      if (e.origin !== allowedOrigin) return;
+    } else {
+      const currentOrigin = typeof window !== "undefined" ? window.location.origin : "";
+      if (!currentOrigin || currentOrigin === "null" || e.origin !== currentOrigin) {
+        return;
+      }
+    }
+    if (e.data.type === "a-mdui:stream-chunk" && typeof e.data.chunk === "string") {
+      this.appendStreamChunk(e.data.chunk);
+    } else if (e.data.type === "a-mdui:stream-content" && typeof e.data.content === "string") {
+      this.setStreamContent(e.data.content);
+    } else if (e.data.type === "a-mdui:stream-end") {
+      this.endStream(typeof e.data.content === "string" ? e.data.content : void 0);
+    }
+  };
   get values() {
     return { ...this._values };
   }
@@ -8205,6 +10157,20 @@ var MarkdownView = class extends HTMLElement {
   set registry(val) {
     this._registry = val;
     this.render();
+  }
+  get customRegistry() {
+    return this._registry;
+  }
+  set customRegistry(val) {
+    this._registry = val;
+    this.render();
+  }
+  clearTimers() {
+    for (const timer of this.activeTimers) {
+      clearInterval(timer);
+    }
+    this.activeTimers = [];
+    MarkdownConditionalView.clearTimers();
   }
   /**
    * Applies uniform or edge-specific padding to MarkdownView and registers it as the container inset
@@ -8255,8 +10221,20 @@ var MarkdownView = class extends HTMLElement {
       this.setAttribute("markdown-padding", padStr);
     }
   }
+  onTouchStart = () => {
+    this._isUserTouching = true;
+  };
+  onTouchEnd = () => {
+    this._isUserTouching = false;
+  };
   connectedCallback() {
     this.layout.attach(this);
+    this.addEventListener("touchstart", this.onTouchStart, { passive: true });
+    this.addEventListener("touchend", this.onTouchEnd, { passive: true });
+    this.addEventListener("touchcancel", this.onTouchEnd, { passive: true });
+    if (typeof window !== "undefined") {
+      window.addEventListener("message", this.handleWindowStreamMessage);
+    }
     applyTheme(this, this._theme);
     if (!this.hasAttribute("data-mdui-theme") && this._theme.name) {
       this.setAttribute("data-mdui-theme", this._theme.name);
@@ -8270,6 +10248,8 @@ var MarkdownView = class extends HTMLElement {
     }
     if (this.hasAttribute("content")) {
       this._content = this.getAttribute("content") || "";
+    } else if (!this._content && this.textContent && this.textContent.trim()) {
+      this._content = this.textContent.trim();
     }
     if (this.hasAttribute("src")) {
       this.fetchMarkdown(this.getAttribute("src"));
@@ -8278,6 +10258,19 @@ var MarkdownView = class extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.removeEventListener("touchstart", this.onTouchStart);
+    this.removeEventListener("touchend", this.onTouchEnd);
+    this.removeEventListener("touchcancel", this.onTouchEnd);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("message", this.handleWindowStreamMessage);
+    }
+    if (this._streamRafId !== null) {
+      if (typeof cancelAnimationFrame !== "undefined") {
+        cancelAnimationFrame(this._streamRafId);
+      }
+      this._streamRafId = null;
+    }
+    this.clearTimers();
     this.layout.detach();
   }
   attributeChangedCallback(name, _oldVal, newVal) {
@@ -8289,6 +10282,16 @@ var MarkdownView = class extends HTMLElement {
       try {
         this.theme = JSON.parse(newVal);
       } catch {
+        if (newVal === "dark" || newVal === "light") {
+          this.setAttribute("data-mdui-theme", newVal);
+          if (newVal === "dark") {
+            this.classList.add("mdui-theme-dark");
+            this.classList.remove("mdui-theme-light");
+          } else {
+            this.classList.remove("mdui-theme-dark");
+            this.classList.add("mdui-theme-light");
+          }
+        }
       }
     } else if (name === "markdown-padding" || name === "padding") {
       if (newVal === null || newVal === "false") {
@@ -8298,7 +10301,37 @@ var MarkdownView = class extends HTMLElement {
       }
     }
   }
+  isAllowedSrcUrl(urlStr) {
+    if (!urlStr) return false;
+    const trimmed = urlStr.trim().toLowerCase();
+    if (trimmed.startsWith("javascript:") || trimmed.startsWith("file:") || trimmed.startsWith("data:") || trimmed.startsWith("vbscript:")) {
+      return false;
+    }
+    try {
+      if (urlStr.startsWith("/") || urlStr.startsWith("./") || urlStr.startsWith("../")) {
+        return true;
+      }
+      const parsed = new URL(urlStr, typeof window !== "undefined" ? window.location.href : "http://localhost");
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return false;
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0" || host.startsWith("127.") || host.startsWith("169.254.") || host.startsWith("10.") || host.startsWith("192.168.") || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) {
+        if (typeof window !== "undefined" && parsed.origin === window.location.origin) {
+          return true;
+        }
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
   async fetchMarkdown(url) {
+    if (!this.isAllowedSrcUrl(url)) {
+      console.warn("[A-MDUI] Blocked unsafe or private src URL:", url);
+      return;
+    }
     try {
       const res = await fetch(url);
       if (res.ok) {
@@ -8309,6 +10342,7 @@ var MarkdownView = class extends HTMLElement {
     }
   }
   reparseAndRender() {
+    this.clearTimers();
     if (!this._content) {
       this.innerHTML = "";
       return;
@@ -8322,6 +10356,9 @@ var MarkdownView = class extends HTMLElement {
         this._values[k] = v;
         hasNewVars = true;
       }
+    }
+    if (docVars["__rules__"]) {
+      this._values["__rules__"] = docVars["__rules__"];
     }
     const computedMap = docVars["__computed_vars__"];
     if (computedMap) {
@@ -8337,6 +10374,19 @@ var MarkdownView = class extends HTMLElement {
     }
     this.collectPanels();
     this.render();
+    if (/\{\{[^}]*\b(?:countdown|relativeTime|relative)\b[^}]*\}\}/i.test(this._content)) {
+      const timerId = setInterval(() => {
+        const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+        const hasFocusedInput = activeEl && this.contains(activeEl) && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.tagName === "SELECT");
+        if (!hasFocusedInput && !this._isUserTouching) {
+          const changed = this.recomputeVariables();
+          if (changed) {
+            this.updateLiveBindings();
+          }
+        }
+      }, 1e3);
+      this.activeTimers.push(timerId);
+    }
     if (hasNewVars) {
       this.dispatchEvent(new CustomEvent("valuesChange", {
         bubbles: true,
@@ -8366,11 +10416,12 @@ var MarkdownView = class extends HTMLElement {
       return;
     }
     this.querySelectorAll(".mdui-panel-overlay").forEach((el) => el.remove());
+    const displayMode = (panelBlock?.panel?.displayMode || panelBlock?.panel?.attributes?.displayMode || "sheet").toLowerCase();
     const overlay = document.createElement("div");
-    overlay.className = "mdui-panel-overlay";
+    overlay.className = `mdui-panel-overlay mdui-panel-${displayMode}-overlay`;
     overlay.setAttribute("data-panel", cleanId);
     const sheet = document.createElement("div");
-    sheet.className = "mdui-panel-sheet";
+    sheet.className = `mdui-panel-sheet mdui-panel-${displayMode}`;
     const header = document.createElement("div");
     header.className = "mdui-panel-header";
     const titleEl = document.createElement("h3");
@@ -8486,13 +10537,32 @@ var MarkdownView = class extends HTMLElement {
       });
       root.appendChild(el);
     }
+    const activeOverlay = this.querySelector(".mdui-panel-overlay");
     if (typeof this.replaceChildren === "function") {
       this.replaceChildren(root);
     } else {
       this.innerHTML = "";
       this.appendChild(root);
     }
-    this.restoreScrollState(scrollStates);
+    if (activeOverlay) {
+      this.appendChild(activeOverlay);
+    }
+    if (this.resetScroll) {
+      this.resetScroll = false;
+      if (typeof window !== "undefined") {
+        window.scrollTo(0, 0);
+      }
+      this.scrollTop = 0;
+      let currParent = this.parentElement;
+      while (currParent) {
+        if (currParent.scrollTop > 0) {
+          currParent.scrollTop = 0;
+        }
+        currParent = currParent.parentElement;
+      }
+    } else {
+      this.restoreScrollState(scrollStates);
+    }
     if (activeId) {
       const elToFocus = this.querySelector(`#${activeId}`) || this.querySelector(`[data-input-key="${activeId}"]`);
       if (elToFocus && typeof elToFocus.focus === "function") {
@@ -8552,10 +10622,15 @@ var MarkdownView = class extends HTMLElement {
         err.style.display = "none";
       }
     }
+    const isNavigationKey = key === "step" || key === "tab" || key === "page" || key === "view" || key === "activeTab" || key.endsWith("Step");
+    if (isNavigationKey) {
+      this.resetScroll = true;
+    }
     this.updateLiveBindings();
   }
   recomputeVariables() {
-    if (!this.computedVariables || Object.keys(this.computedVariables).length === 0) return;
+    if (!this.computedVariables || Object.keys(this.computedVariables).length === 0) return false;
+    let anyChanged = false;
     for (let pass = 0; pass < 5; pass++) {
       let changed = false;
       for (const [varName, formula] of Object.entries(this.computedVariables)) {
@@ -8563,45 +10638,367 @@ var MarkdownView = class extends HTMLElement {
         if (newVal !== void 0 && newVal !== this._values[varName]) {
           this._values[varName] = newVal;
           changed = true;
+          anyChanged = true;
         }
       }
       if (!changed) break;
     }
+    return anyChanged;
   }
   handleAction(action) {
+    this.dispatchEvent(new CustomEvent("telemetry", {
+      bubbles: true,
+      composed: true,
+      detail: { component: "action", action: "click", id: action.id }
+    }));
     const allTriggers = action.trigger.triggers && action.trigger.triggers.length > 0 ? action.trigger.triggers : [action.trigger];
-    for (const tr of allTriggers) {
-      if (tr.type === "open-panel") {
+    const sortedTriggers = [
+      ...allTriggers.filter((t) => t.type === "set" || t.type === "toggle"),
+      ...allTriggers.filter((t) => t.type !== "set" && t.type !== "toggle")
+    ];
+    for (const tr of sortedTriggers) {
+      if (tr.type === "submit") {
+        let scopedFields;
+        if (action.attributes?.variables) {
+          scopedFields = action.attributes.variables.split(",").map((s) => s.trim());
+        }
+        const validationRes = this.validateForm(scopedFields);
+        if (!validationRes.valid) {
+          this.dispatchEvent(new CustomEvent("validationError", {
+            bubbles: true,
+            composed: true,
+            detail: {
+              action,
+              id: action.id,
+              formId: tr.payload || action.id,
+              values: { ...this._values },
+              valid: false,
+              errors: validationRes.errors
+            }
+          }));
+          return;
+        }
+        this.dispatchEvent(new CustomEvent("submit", {
+          bubbles: true,
+          composed: true,
+          detail: {
+            action,
+            id: action.id,
+            formId: tr.payload || action.id,
+            values: { ...this._values },
+            valid: true,
+            errors: {}
+          }
+        }));
+      } else if (tr.type === "url") {
+        const rawUrl = tr.payload || "";
+        const url = TemplateInterpolator.interpolate(rawUrl, this._values).replace(/[\u0000-\u001f\u007f]/g, "").trim();
+        const isRelative = url.startsWith("/") && !url.startsWith("//") || url.startsWith("./") || url.startsWith("../") || url.startsWith("#");
+        let isAllowedUrl = isRelative;
+        if (!isAllowedUrl && url) {
+          try {
+            const parsed = new URL(url);
+            isAllowedUrl = parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:" || parsed.protocol === "tel:";
+          } catch {
+            isAllowedUrl = false;
+          }
+        }
+        if (!isAllowedUrl) {
+          console.warn("[A-MDUI] Blocked unsafe action URL scheme:", url);
+          return;
+        }
+        if (typeof window !== "undefined" && url) {
+          const target = action.attributes?.target || "_blank";
+          window.open(url, target, "noopener,noreferrer");
+        }
+      } else if (tr.type === "open-panel") {
         this.openPanel(tr.payload);
-      }
-    }
-    if (action.trigger.type === "submit") {
-      let scopedFields;
-      if (action.attributes?.variables) {
-        scopedFields = action.attributes.variables.split(",").map((s) => s.trim());
-      } else if (action.trigger?.payload) {
-        const match = action.trigger.payload.match(/\(([^)]+)\)/);
-        if (match) {
-          scopedFields = match[1].split(",").map((s) => s.trim());
+      } else if (tr.type === "set") {
+        if (tr.assignments && Object.keys(tr.assignments).length > 0) {
+          for (const [k, v] of Object.entries(tr.assignments)) {
+            const evaluated = this.evaluateActionValue(v);
+            this.handleStateChange(k, evaluated);
+          }
+        } else if (tr.payload) {
+          const eqIdx = tr.payload.indexOf("=");
+          if (eqIdx !== -1) {
+            const k = tr.payload.slice(0, eqIdx).trim();
+            const v = tr.payload.slice(eqIdx + 1).trim();
+            const evaluated = this.evaluateActionValue(v);
+            this.handleStateChange(k, evaluated);
+          }
+        }
+      } else if (tr.type === "toggle") {
+        const key = tr.payload.trim();
+        const arrayMatch = key.match(/^([\w.]+)\s*\[\s*([^\]]+)\s*\]\.([\w.]+)$/);
+        if (arrayMatch) {
+          const arrName = arrayMatch[1];
+          const indexOrId = arrayMatch[2];
+          const prop = arrayMatch[3];
+          const arr = this._values[arrName];
+          if (Array.isArray(arr)) {
+            const item = arr.find(
+              (it, idx) => it && (it.id === indexOrId || String(it.id) === String(indexOrId) || it.key === indexOrId || !isNaN(Number(indexOrId)) && idx === Number(indexOrId))
+            );
+            const cur = item ? Boolean(item[prop]) : false;
+            this.handleStateChange(key, !cur);
+          }
+        } else {
+          const cur = Boolean(this._values[key]);
+          this.handleStateChange(key, !cur);
+        }
+      } else if (tr.type === "copy" || tr.type === "clipboard") {
+        const textToCopy = TemplateInterpolator.interpolate(tr.payload || "", this._values);
+        if (typeof navigator !== "undefined" && navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(textToCopy).catch(() => {
+            this.copyFallback(textToCopy);
+          });
+        } else {
+          this.copyFallback(textToCopy);
+        }
+        this.dispatchEvent(new CustomEvent("copy", {
+          bubbles: true,
+          composed: true,
+          detail: { action, text: textToCopy }
+        }));
+      } else if (tr.type === "clear") {
+        const key = tr.payload.trim();
+        delete this._values[key];
+        this.handleStateChange(key, void 0);
+      } else if (tr.type === "insert" || tr.type === "insert-item") {
+        let arrayKey = "";
+        let itemPayload = "";
+        const eqIdx = tr.payload.indexOf("=");
+        const colonIdx = tr.payload.indexOf(":");
+        if (eqIdx !== -1 && (colonIdx === -1 || eqIdx < colonIdx)) {
+          arrayKey = tr.payload.slice(0, eqIdx).trim();
+          itemPayload = tr.payload.slice(eqIdx + 1).trim();
+        } else if (colonIdx !== -1) {
+          arrayKey = tr.payload.slice(0, colonIdx).trim();
+          itemPayload = tr.payload.slice(colonIdx + 1).trim();
+        }
+        if (arrayKey && itemPayload) {
+          const evaluated = this.evaluateActionPayload(itemPayload);
+          const isEmptyString = typeof evaluated === "string" && evaluated.trim() === "";
+          const isEmptyObj = evaluated !== null && typeof evaluated === "object" && !Array.isArray(evaluated) && (typeof evaluated.title === "string" && evaluated.title.trim() === "" || typeof evaluated.name === "string" && evaluated.name.trim() === "");
+          if (!isEmptyString && !isEmptyObj && evaluated !== void 0 && evaluated !== null) {
+            const existing = this._values[arrayKey];
+            const arr = Array.isArray(existing) ? [...existing] : [];
+            arr.push(evaluated);
+            this.handleStateChange(arrayKey, arr);
+          }
+        }
+      } else if (tr.type === "delete" || tr.type === "remove-item") {
+        let arrayKey = "";
+        let matchTarget = "";
+        const bracketOpen = tr.payload.indexOf("[");
+        const bracketClose = tr.payload.lastIndexOf("]");
+        const parenOpen = tr.payload.indexOf("(");
+        const parenClose = tr.payload.lastIndexOf(")");
+        const eqIdx = tr.payload.indexOf("=");
+        const colonIdx = tr.payload.indexOf(":");
+        if (bracketOpen !== -1 && bracketClose > bracketOpen) {
+          arrayKey = tr.payload.slice(0, bracketOpen).trim();
+          matchTarget = tr.payload.slice(bracketOpen + 1, bracketClose).trim();
+        } else if (parenOpen !== -1 && parenClose > parenOpen) {
+          arrayKey = tr.payload.slice(0, parenOpen).trim();
+          matchTarget = tr.payload.slice(parenOpen + 1, parenClose).trim();
+        } else if (eqIdx !== -1) {
+          arrayKey = tr.payload.slice(0, eqIdx).trim();
+          matchTarget = tr.payload.slice(eqIdx + 1).trim();
+        } else if (colonIdx !== -1) {
+          arrayKey = tr.payload.slice(0, colonIdx).trim();
+          matchTarget = tr.payload.slice(colonIdx + 1).trim();
+        }
+        if (arrayKey && matchTarget) {
+          let resolved = matchTarget;
+          if (matchTarget.startsWith("$")) {
+            const varVal = this._values[matchTarget.slice(1)];
+            if (varVal !== void 0) resolved = String(varVal);
+          }
+          const cleanTarget = resolved.replace(/^["']|["']$/g, "").trim();
+          const existing = this._values[arrayKey];
+          if (Array.isArray(existing)) {
+            const arr = [...existing];
+            const numIdx = Number(cleanTarget);
+            if (!isNaN(numIdx) && cleanTarget !== "" && numIdx >= 0 && numIdx < arr.length) {
+              arr.splice(numIdx, 1);
+            } else {
+              const foundIdx = arr.findIndex((it) => {
+                if (it && typeof it === "object") {
+                  const anyIt = it;
+                  return anyIt.id === cleanTarget || String(anyIt.id) === cleanTarget || anyIt.taskId === cleanTarget || anyIt.key === cleanTarget || Object.values(anyIt).some((val) => String(val) === cleanTarget);
+                }
+                return String(it) === cleanTarget;
+              });
+              if (foundIdx !== -1) {
+                arr.splice(foundIdx, 1);
+              }
+            }
+            this.handleStateChange(arrayKey, arr);
+          }
         }
       }
-      const validationRes = this.validateForm(scopedFields);
-      this.dispatchEvent(new CustomEvent("submit", {
-        bubbles: true,
-        composed: true,
-        detail: {
-          action,
-          values: { ...this._values },
-          valid: validationRes.valid,
-          errors: validationRes.errors
-        }
-      }));
     }
     this.dispatchEvent(new CustomEvent("action", {
       bubbles: true,
       composed: true,
       detail: action
     }));
+  }
+  copyFallback(text) {
+    if (typeof document === "undefined") return;
+    const textArea = document.createElement("textarea");
+    textArea.value = text;
+    textArea.style.position = "fixed";
+    textArea.style.top = "0";
+    textArea.style.left = "0";
+    textArea.style.opacity = "0";
+    document.body.appendChild(textArea);
+    textArea.focus();
+    textArea.select();
+    try {
+      document.execCommand("copy");
+    } catch {
+    }
+    document.body.removeChild(textArea);
+  }
+  evaluateActionPayload(raw) {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      const inner = trimmed.slice(1, -1).trim();
+      if (!inner) return {};
+      const pairs = this.splitTopLevel(inner, ",");
+      const obj = {};
+      for (const pair of pairs) {
+        const colon = this.firstUnquotedColon(pair);
+        if (colon !== -1) {
+          const k = pair.slice(0, colon).trim().replace(/^["']|["']$/g, "");
+          const vStr = pair.slice(colon + 1).trim();
+          if (k) {
+            obj[k] = this.evaluateActionPayload(vStr);
+          }
+        }
+      }
+      return obj;
+    }
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      const inner = trimmed.slice(1, -1).trim();
+      if (!inner) return [];
+      const items = this.splitTopLevel(inner, ",");
+      return items.map((it) => this.evaluateActionPayload(it.trim()));
+    }
+    return this.evaluateActionValue(trimmed);
+  }
+  evaluateActionValue(token) {
+    const trimmed = token.trim();
+    if (!trimmed) return "";
+    if (trimmed.toLowerCase() === "uuid()") {
+      return typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+        const r = Math.random() * 16 | 0;
+        return (c === "x" ? r : r & 3 | 8).toString(16);
+      });
+    }
+    if (trimmed.toLowerCase() === "now()") {
+      return (/* @__PURE__ */ new Date()).toISOString();
+    }
+    if (trimmed.toLowerCase() === "true") return true;
+    if (trimmed.toLowerCase() === "false") return false;
+    if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
+      const rawStr = trimmed.slice(1, -1);
+      const replaced = rawStr.replace(/\$\{?([a-zA-Z0-9_.$@]+)\}?/g, (_, varName) => {
+        const cleanVar = varName.replace(/^[$@]/, "");
+        const val = this._values[cleanVar];
+        return val !== void 0 ? String(val) : "";
+      });
+      return TemplateInterpolator.interpolate(replaced, this._values);
+    }
+    if (!isNaN(Number(trimmed)) && trimmed !== "") {
+      return Number(trimmed);
+    }
+    const plusMatch = trimmed.match(/^([\w$@.]+)\s*\+\s*([\d.]+)$/);
+    const minusMatch = trimmed.match(/^([\w$@.]+)\s*-\s*([\d.]+)$/);
+    if (plusMatch) {
+      const varName = plusMatch[1].replace(/^[$@]/, "");
+      const cur = Number(this._values[varName] ?? 0);
+      return cur + Number(plusMatch[2]);
+    }
+    if (minusMatch) {
+      const varName = minusMatch[1].replace(/^[$@]/, "");
+      const cur = Number(this._values[varName] ?? 0);
+      return cur - Number(minusMatch[2]);
+    }
+    try {
+      const evalRes = ExpressionEvaluator.evaluate(trimmed, this._values);
+      if (evalRes !== void 0 && evalRes !== trimmed) {
+        return evalRes;
+      }
+    } catch {
+    }
+    const cleanKey = trimmed.replace(/^[$@]/, "");
+    if (this._values[cleanKey] !== void 0) {
+      return this._values[cleanKey];
+    }
+    return trimmed;
+  }
+  splitTopLevel(str, delimiter) {
+    const parts = [];
+    let current = "";
+    let inQuote = false;
+    let quoteChar = "";
+    let braceDepth = 0;
+    let bracketDepth = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if ((ch === '"' || ch === "'") && (i === 0 || str[i - 1] !== "\\")) {
+        if (!inQuote) {
+          inQuote = true;
+          quoteChar = ch;
+        } else if (ch === quoteChar) {
+          inQuote = false;
+        }
+      } else if (!inQuote) {
+        if (ch === "{") braceDepth++;
+        else if (ch === "}") braceDepth--;
+        else if (ch === "[") bracketDepth++;
+        else if (ch === "]") bracketDepth--;
+      }
+      if (ch === delimiter && !inQuote && braceDepth === 0 && bracketDepth === 0) {
+        parts.push(current.trim());
+        current = "";
+      } else {
+        current += ch;
+      }
+    }
+    if (current.trim()) parts.push(current.trim());
+    return parts;
+  }
+  firstUnquotedColon(str) {
+    let inQuote = false;
+    let quoteChar = "";
+    let braceDepth = 0;
+    let bracketDepth = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if ((ch === '"' || ch === "'") && (i === 0 || str[i - 1] !== "\\")) {
+        if (!inQuote) {
+          inQuote = true;
+          quoteChar = ch;
+        } else if (ch === quoteChar) {
+          inQuote = false;
+        }
+      } else if (!inQuote) {
+        if (ch === "{") braceDepth++;
+        else if (ch === "}") braceDepth--;
+        else if (ch === "[") bracketDepth++;
+        else if (ch === "]") bracketDepth--;
+      }
+      if (ch === ":" && !inQuote && braceDepth === 0 && bracketDepth === 0) {
+        return i;
+      }
+    }
+    return -1;
   }
   collectAllInputs(blocks) {
     const inputs = [];
@@ -8640,8 +11037,9 @@ var MarkdownView = class extends HTMLElement {
     return inputs;
   }
   validateForm(scopedFields) {
-    const inputs = this.collectAllInputs(this.cachedBlocks);
-    const res = MarkdownValidationEngine.validateForm(inputs, this._values, scopedFields);
+    const inputs = MarkdownValidationEngine.collectActiveInputs(this.cachedBlocks, this._values);
+    const docRules = this._values["__rules__"] && typeof this._values["__rules__"] === "object" ? this._values["__rules__"] : void 0;
+    const res = MarkdownValidationEngine.validateAll(this.cachedBlocks, this._values, docRules, scopedFields);
     for (const input of inputs) {
       const wrapper = this.querySelector(`#wrapper_${input.id}`);
       if (!wrapper) continue;
@@ -8671,8 +11069,15 @@ var MarkdownView = class extends HTMLElement {
    * Updates conditional blocks, interpolations, and live expressions
    * without re-parsing the AST.
    */
+  _renderPending = false;
   updateLiveBindings() {
-    this.render();
+    if (this._renderPending) return;
+    this._renderPending = true;
+    const schedule = typeof queueMicrotask === "function" ? queueMicrotask : (fn) => setTimeout(fn, 0);
+    schedule(() => {
+      this._renderPending = false;
+      this.render();
+    });
   }
 };
 if (typeof customElements !== "undefined") {
@@ -8706,7 +11111,124 @@ var AdaptiveFlowLayout = class {
     container.classList.add("mdui-flow");
   }
 };
+
+// ../../packages/web/packages/web/src/components/AdaptiveDataView.ts
+function normalizeRow(row, headers) {
+  if (Array.isArray(row)) return row;
+  return headers.map((header) => row[header] ?? "\u2014");
+}
+var AdaptiveDataView = class {
+  static render(props) {
+    const {
+      headers,
+      rows,
+      compactBreakpoint = 600,
+      className = "",
+      cardClassName = ""
+    } = props;
+    const container = document.createElement("div");
+    container.className = `mdui-adaptive-data-view ${className}`.trim();
+    container.style.width = "100%";
+    const normalizedRows = rows.map((r) => normalizeRow(r, headers));
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "mdui-table-wrapper";
+    const table = document.createElement("table");
+    table.className = "mdui-table";
+    const thead = document.createElement("thead");
+    thead.className = "mdui-table-thead";
+    const headerTr = document.createElement("tr");
+    headerTr.className = "mdui-table-header-row";
+    headers.forEach((h) => {
+      const th = document.createElement("th");
+      th.className = "mdui-table-th";
+      th.textContent = h;
+      headerTr.appendChild(th);
+    });
+    thead.appendChild(headerTr);
+    table.appendChild(thead);
+    const tbody = document.createElement("tbody");
+    tbody.className = "mdui-table-tbody";
+    normalizedRows.forEach((row) => {
+      const tr = document.createElement("tr");
+      tr.className = "mdui-table-row";
+      headers.forEach((h, colIdx) => {
+        const td = document.createElement("td");
+        td.className = "mdui-table-td";
+        td.setAttribute("data-header", h);
+        const cellSpan = document.createElement("span");
+        cellSpan.className = "mdui-table-cell-content";
+        cellSpan.textContent = row[colIdx] ?? "\u2014";
+        td.appendChild(cellSpan);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    const cardStack = document.createElement("div");
+    cardStack.className = `mdui-card-stack ${cardClassName}`.trim();
+    normalizedRows.forEach((row) => {
+      const card = document.createElement("div");
+      card.className = "mdui-data-card";
+      const firstHeader = headers[0] ?? "";
+      const firstVal = row[0] ?? "";
+      if (firstVal) {
+        const cardTitle = document.createElement("div");
+        cardTitle.className = "mdui-data-card-title";
+        const badgeSpan = document.createElement("span");
+        badgeSpan.className = "mdui-data-card-badge";
+        badgeSpan.textContent = firstHeader;
+        const valSpan = document.createElement("span");
+        valSpan.className = "mdui-data-card-main-val";
+        valSpan.textContent = firstVal;
+        cardTitle.appendChild(badgeSpan);
+        cardTitle.appendChild(valSpan);
+        card.appendChild(cardTitle);
+      }
+      const rowsContainer = document.createElement("div");
+      rowsContainer.className = "mdui-data-card-rows";
+      for (let i = 1; i < headers.length; i++) {
+        const itemRow = document.createElement("div");
+        itemRow.className = "mdui-data-card-item";
+        const label = document.createElement("span");
+        label.className = "mdui-data-card-label";
+        label.textContent = headers[i];
+        const value = document.createElement("span");
+        value.className = "mdui-data-card-value";
+        value.textContent = row[i] ?? "\u2014";
+        itemRow.appendChild(label);
+        itemRow.appendChild(value);
+        rowsContainer.appendChild(itemRow);
+      }
+      card.appendChild(rowsContainer);
+      cardStack.appendChild(card);
+    });
+    container.appendChild(tableWrap);
+    container.appendChild(cardStack);
+    const updateView = (width) => {
+      if (width < compactBreakpoint) {
+        tableWrap.style.display = "none";
+        cardStack.style.display = "flex";
+      } else {
+        tableWrap.style.display = "block";
+        cardStack.style.display = "none";
+      }
+    };
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          updateView(entry.contentRect.width);
+        }
+      });
+      observer.observe(container);
+    } else {
+      updateView(window.innerWidth);
+    }
+    return container;
+  }
+};
 export {
+  AdaptiveDataView,
   AdaptiveFlexLayout,
   AdaptiveFlowLayout,
   AdaptiveGridLayout,
@@ -8724,10 +11246,13 @@ export {
   MarkdownTableView,
   MarkdownView,
   applyTheme,
+  computeColumnWeights,
   createBrandTheme,
   darkTheme,
   defaultTheme,
   fintechTheme,
   globalCustomStyleRegistry,
+  isTableFeasibleHorizontally,
+  measureDynamicTypeMetrics,
   themeToCssVariables
 };

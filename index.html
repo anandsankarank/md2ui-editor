@@ -4,13 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>A-MarkdownUI Editor — 4-Section Editor, Outline, Preview & Validator</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236366f1' stroke-width='2.2'><polyline points='16 18 22 12 16 6'/><polyline points='8 6 2 12 8 18'/><circle cx='12' cy='12' r='2'/></svg>">
   <meta name="description" content="Interactive A-MarkdownUI editor with live preview, schema outline, and real-time validator to jump directly to errors.">
   
-  <!-- CodeMirror 5 Core & Addons -->
-  <link rel="stylesheet" href="/node_modules/codemirror/lib/codemirror.css">
-  <link rel="stylesheet" href="/node_modules/codemirror/addon/fold/foldgutter.css">
-  <link rel="stylesheet" href="/node_modules/codemirror/addon/hint/show-hint.css">
-  <link rel="stylesheet" href="/node_modules/codemirror/theme/dracula.css">
+  <!-- CodeMirror 5 Core & Addons (self-hosted for GitHub Pages & offline use) -->
+  <link rel="stylesheet" href="vendor/codemirror/lib/codemirror.css">
+  <link rel="stylesheet" href="vendor/codemirror/addon/fold/foldgutter.css">
+  <link rel="stylesheet" href="vendor/codemirror/addon/hint/show-hint.css">
+  <link rel="stylesheet" href="vendor/codemirror/theme/dracula.css">
 
   <!-- Master Stylesheet -->
   <link rel="stylesheet" href="style.css">
@@ -234,12 +235,12 @@
     <div id="toast" class="toast" role="alert" aria-live="assertive"></div>
   </div>
 
-  <!-- CodeMirror Scripts -->
-  <script src="/node_modules/codemirror/lib/codemirror.js"></script>
-  <script src="/node_modules/codemirror/mode/markdown/markdown.js"></script>
-  <script src="/node_modules/codemirror/addon/fold/foldcode.js"></script>
-  <script src="/node_modules/codemirror/addon/fold/foldgutter.js"></script>
-  <script src="/node_modules/codemirror/addon/hint/show-hint.js"></script>
+  <!-- CodeMirror Scripts (self-hosted for GitHub Pages & offline use) -->
+  <script src="vendor/codemirror/lib/codemirror.js"></script>
+  <script src="vendor/codemirror/mode/markdown/markdown.js"></script>
+  <script src="vendor/codemirror/addon/fold/foldcode.js"></script>
+  <script src="vendor/codemirror/addon/fold/foldgutter.js"></script>
+  <script src="vendor/codemirror/addon/hint/show-hint.js"></script>
 
   <!-- Application Logic -->
   <script type="module" src="app.js"></script>
