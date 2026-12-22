@@ -2675,11 +2675,24 @@ var DataVariableHandler = class {
     return false;
   }
   countParens(str) {
+    let inQuote = null;
     for (let i = 0; i < str.length; i++) {
-      if (str[i] === "(")
+      const ch = str[i];
+      if (inQuote) {
+        if (ch === "\\") {
+          i++;
+        } else if (ch === inQuote) {
+          inQuote = null;
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        inQuote = ch;
+      } else if (ch === "(") {
         this.openParens++;
-      else if (str[i] === ")")
+      } else if (ch === ")") {
         this.openParens--;
+      }
     }
   }
   commitVariable(context) {
@@ -2706,7 +2719,9 @@ var DataVariableHandler = class {
           get: (_, prop) => context.getVariable(prop),
           has: (_, prop) => context.getVariable(prop) !== void 0
         });
-        const hasOperatorsOrCalls = /[+\-*/%?:<>=]|case\(|round\(|floor\(|ceil\(|\.count|\.length|\.completedCount|\.pendingCount/.test(fullStr);
+        const isIsoDate = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(fullStr);
+        const isHyphenSlug = /^[a-zA-Z][\w]*(?:-[a-zA-Z0-9_]+)+$/.test(fullStr) && context.getVariable(fullStr.split("-")[0]) === void 0;
+        const hasOperatorsOrCalls = !isIsoDate && !isHyphenSlug && /[+\-*/%?:<>=]|case\(|round\(|floor\(|ceil\(|\.count|\.length|\.completedCount|\.pendingCount/.test(fullStr);
         const referencesExistingVar = Boolean(context.getVariable(fullStr) !== void 0);
         if (hasOperatorsOrCalls || referencesExistingVar) {
           const existingComputed = context.getVariable("__computed_vars__") || {};
@@ -3273,6 +3288,8 @@ var ConditionalHandler = class {
       const top = this.conditionalStack[this.conditionalStack.length - 1];
       if (trimmed === "else:" || trimmed === "else")
         return true;
+      if (!top.isSwitch && /^announce:\s*/i.test(trimmed))
+        return true;
       if (top.isSwitch) {
         if (/^case\b/i.test(trimmed))
           return true;
@@ -3284,10 +3301,13 @@ var ConditionalHandler = class {
           return true;
         if (/^transition:\s*/i.test(trimmed))
           return true;
-        if (trimmed === "---")
+        if (trimmed === "---" && top.expectingCaseHeader)
           return true;
         if (/^\[(?:after:\s*)?[\d.]+\s*(?:s|ms)\s*->\s*[\w.]+\]$/i.test(trimmed))
           return true;
+        if (trimmed.length > 0) {
+          top.expectingCaseHeader = false;
+        }
       }
     }
     return false;
@@ -3334,16 +3354,17 @@ var ConditionalHandler = class {
         let condition = isSwitch ? content.replace(/^switch:?\s*/, "").trim() : content;
         let inlineAnnounce;
         if (!isSwitch) {
-          const bracketMatch = condition.match(/\[announce:\s*["']?([^"'\],]+)["']?\]/i);
+          const bracketMatch = condition.match(/\[announce:\s*(?:"([^"]*)"|'([^']*)'|([^,\]]+))\]/i);
           if (bracketMatch) {
-            inlineAnnounce = bracketMatch[1].trim();
-            condition = condition.replace(/\[announce:\s*["']?[^"'\],]+["']?\]/i, "").trim();
+            inlineAnnounce = (bracketMatch[1] ?? bracketMatch[2] ?? bracketMatch[3] ?? "").trim();
+            condition = condition.replace(/\[announce:\s*(?:"[^"]*"|'[^']*'|[^,\]]+)\]/i, "").trim();
           }
         }
         this.conditionalStack.push({
           condition,
           isSwitch,
-          inElse: false
+          inElse: false,
+          expectingCaseHeader: isSwitch
         });
         context.emitTag({
           name: "conditional",
@@ -3369,7 +3390,8 @@ var ConditionalHandler = class {
         });
         return true;
       }
-      if (top.isSwitch && branchTrimmed === "---") {
+      if (top.isSwitch && branchTrimmed === "---" && top.expectingCaseHeader) {
+        top.expectingCaseHeader = false;
         return true;
       }
       if (top.isSwitch && /^transition:\s*/i.test(branchTrimmed)) {
@@ -3391,6 +3413,7 @@ var ConditionalHandler = class {
       }
       if (top.isSwitch && /^case\b/i.test(branchTrimmed)) {
         context.closeImplicitBlocks();
+        top.expectingCaseHeader = true;
         const caseMatch = branchTrimmed.match(/^case:?\s+([^:\[]+)(?:\[(.*?)\])?(?::)?$/i);
         let caseVal = caseMatch ? caseMatch[1].trim().replace(/^['"]|['"]$/g, "") : branchTrimmed.replace(/^case:?\s*/i, "").trim().replace(/:$/, "");
         let afterAttr;
@@ -3400,9 +3423,9 @@ var ConditionalHandler = class {
           const afterM = attrStr.match(/after:\s*([^\],]+)/i) || attrStr.match(/([\d.]+\s*(?:s|ms)\s*->\s*[\w.]+)/i);
           if (afterM)
             afterAttr = afterM[1].trim();
-          const annM = attrStr.match(/announce:\s*["']?([^"'\],]+)["']?/i);
+          const annM = attrStr.match(/announce:\s*(?:"([^"]*)"|'([^']*)'|([^,\]]+))/i);
           if (annM)
-            announceAttr = annM[1].trim();
+            announceAttr = (annM[1] ?? annM[2] ?? annM[3] ?? "").trim();
         }
         context.emitTag({
           name: "conditional",
@@ -3444,6 +3467,7 @@ var ConditionalHandler = class {
       }
       if (top.isSwitch && /^default:?$/i.test(branchTrimmed)) {
         context.closeImplicitBlocks();
+        top.expectingCaseHeader = true;
         context.emitTag({
           name: "conditional",
           isStart: true,
@@ -4715,7 +4739,7 @@ var MarkdownInlineHandler = class {
                 nextIndex = endAttr + 1;
               }
             }
-            const isActionScheme = /^(action:|event:|open-panel:|panel:|set:|submit:|submit$|https?:|>>>)/.test(url) || attrStr.length > 0;
+            const isActionScheme = /^(action:|event:|open-panel:|panel:|set:|toggle:|clear:|insert:|push:|insert-item:|remove:|delete:|remove-item:|copy:|clipboard:|open-url:|url:|submit:|submit\(|submit$|https?:|>>>)/i.test(url.trim()) || attrStr.length > 0;
             if (isActionScheme) {
               const parsedTrigger = MarkdownActionHelper.parseTrigger(url);
               const parsedAttrs = MarkdownActionHelper.parseStyleAttributes(attrStr);
@@ -6608,23 +6632,33 @@ var MarkdownActionView = class {
           return;
         }
       }
-      const triggersToRun = action.trigger.triggers && action.trigger.triggers.length > 0 ? action.trigger.triggers : [action.trigger];
-      for (const tr of triggersToRun) {
-        if (tr.type === "submit") {
-          let scopedFields;
-          if (action.attributes?.variables) {
-            scopedFields = action.attributes.variables.split(",").map((s) => s.trim());
-          }
-          if (handlers.validateForm) {
-            const validationRes = handlers.validateForm(scopedFields);
-            if (!validationRes.valid) {
-              handlers.onAction(action);
-              return;
-            }
+      const resolveSingleTrigger = (tr) => {
+        if (!handlers.state) return tr;
+        const interpolateVal = (val) => val.includes("{{") ? TemplateInterpolator.interpolate(val, handlers.state) : val;
+        const nextPayload = tr.payload ? interpolateVal(tr.payload) : tr.payload;
+        let nextAssignments = tr.assignments;
+        if (tr.assignments) {
+          nextAssignments = {};
+          for (const [k, v] of Object.entries(tr.assignments)) {
+            const resolvedKey = interpolateVal(k);
+            nextAssignments[resolvedKey] = typeof v === "string" ? interpolateVal(v) : v;
           }
         }
-      }
-      handlers.onAction(action);
+        return {
+          ...tr,
+          payload: nextPayload,
+          ...nextAssignments ? { assignments: nextAssignments } : {}
+        };
+      };
+      const resolvedTrigger = action.trigger.triggers && action.trigger.triggers.length > 0 ? {
+        ...resolveSingleTrigger(action.trigger),
+        triggers: action.trigger.triggers.map(resolveSingleTrigger)
+      } : resolveSingleTrigger(action.trigger);
+      const resolvedAction = {
+        ...action,
+        trigger: resolvedTrigger
+      };
+      handlers.onAction(resolvedAction);
     });
     return btn;
   }
@@ -8869,7 +8903,7 @@ var MarkdownChartView = class _MarkdownChartView {
         tooltip.innerHTML = `
           <div class="mdui-chart-tooltip-header">${safeLabel}</div>
           <div class="mdui-chart-tooltip-body">
-            <span class="mdui-chart-tooltip-val">${safeVal} ms</span>
+            <span class="mdui-chart-tooltip-val">${safeVal}</span>
           </div>
         `;
         const leftPct = p.x / width * 100;
@@ -8937,15 +8971,15 @@ var MarkdownChartView = class _MarkdownChartView {
       text.setAttribute("y", String(height - 10));
       text.setAttribute("text-anchor", "middle");
       text.setAttribute("class", `mdui-chart-x-label ${isSelected ? "active" : ""}`);
-      text.textContent = `${p.label}%`;
+      text.textContent = p.label;
       svg.appendChild(text);
       circle.addEventListener("mouseenter", () => {
         const safeLabel = escapeHtml(p.label);
         const safeVal = escapeHtml(String(p.value));
         tooltip.innerHTML = `
-          <div class="mdui-chart-tooltip-header">Load: ${safeLabel}%</div>
+          <div class="mdui-chart-tooltip-header">${safeLabel}</div>
           <div class="mdui-chart-tooltip-body">
-            <span class="mdui-chart-tooltip-val">Efficiency: ${safeVal}%</span>
+            <span class="mdui-chart-tooltip-val">${safeVal}</span>
           </div>
         `;
         const leftPct = p.x / width * 100;
@@ -10415,10 +10449,8 @@ var MarkdownView = class extends HTMLElement {
         const activeEl = typeof document !== "undefined" ? document.activeElement : null;
         const hasFocusedInput = activeEl && this.contains(activeEl) && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.tagName === "SELECT");
         if (!hasFocusedInput && !this._isUserTouching) {
-          const changed = this.recomputeVariables();
-          if (changed) {
-            this.updateLiveBindings();
-          }
+          this.recomputeVariables();
+          this.updateLiveBindings();
         }
       }, 1e3);
       this.activeTimers.push(timerId);
@@ -10688,15 +10720,16 @@ var MarkdownView = class extends HTMLElement {
       detail: { component: "action", action: "click", id: action.id }
     }));
     const allTriggers = action.trigger.triggers && action.trigger.triggers.length > 0 ? action.trigger.triggers : [action.trigger];
-    const sortedTriggers = [
-      ...allTriggers.filter((t) => t.type === "set" || t.type === "toggle"),
-      ...allTriggers.filter((t) => t.type !== "set" && t.type !== "toggle")
-    ];
-    for (const tr of sortedTriggers) {
+    for (const tr of allTriggers) {
       if (tr.type === "submit") {
         let scopedFields;
         if (action.attributes?.variables) {
-          scopedFields = action.attributes.variables.split(",").map((s) => s.trim());
+          scopedFields = action.attributes.variables.split(",").map((s) => s.trim()).filter(Boolean);
+        } else if (tr.payload) {
+          const parenMatch = tr.payload.match(/\(([^)]+)\)/);
+          if (parenMatch) {
+            scopedFields = parenMatch[1].split(",").map((s) => s.trim()).filter(Boolean);
+          }
         }
         const validationRes = this.validateForm(scopedFields);
         if (!validationRes.valid) {
