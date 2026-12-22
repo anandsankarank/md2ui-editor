@@ -1299,7 +1299,15 @@ var MarkdownGroupHelper = class {
         attributes[cleanTok] = "true";
       }
     }
-    const compoundStyles = style.split(/[+,]/).map((s) => s.trim()).filter(Boolean);
+    const compoundStyles = style.split(/[+,]/).map((s) => {
+      const part = s.trim();
+      const gridMatch = part.match(/^grid\((\d+)\)$/i);
+      if (gridMatch) {
+        attributes.columns = gridMatch[1];
+        return "grid";
+      }
+      return part;
+    }).filter(Boolean);
     const isCustomStyle = !isKnown && !compoundStyles.every((s) => knownArchetypes.includes(s) || knownArchetypes.includes(s.toLowerCase()));
     if (condition && !attributes.if) {
       attributes.if = condition;
@@ -3329,7 +3337,7 @@ var ConditionalHandler = class {
     }
     if (trimmed.startsWith("|||")) {
       let content = trimmed.slice(3).trim();
-      const isBranchLine = this.conditionalStack.length > 0 && /^(?:case|default|else:?)\s*$/i.test(content);
+      const isBranchLine = this.conditionalStack.length > 0 && /^(?:case\b|default:?$|else:?$)/i.test(content);
       if (!isBranchLine) {
         context.closeImplicitBlocks();
         if (/^(?:else\s+if|elif)\s+/i.test(content)) {
@@ -8241,7 +8249,9 @@ var MarkdownChartView = class _MarkdownChartView {
     wrap.appendChild(tooltip);
     const updateTooltip = (point, barX, barY) => {
       const pct = (point.value / total * 100).toFixed(1);
-      const valStr = escapeHtml(point.formattedValue || (Number.isFinite(point.value) ? point.value.toLocaleString() : String(point.value)));
+      const isPlainRawNumber = Boolean(point.formattedValue && /^-?\d+(?:\.\d+)?$/.test(point.formattedValue.trim()));
+      const displayVal = (!point.formattedValue || isPlainRawNumber) && Number.isFinite(point.value) ? point.value.toLocaleString() : point.formattedValue || String(point.value);
+      const valStr = escapeHtml(displayVal);
       const safeLabel = escapeHtml(point.label);
       tooltip.innerHTML = `
         <div class="mdui-chart-tooltip-header">${safeLabel}</div>
@@ -11138,15 +11148,15 @@ var MarkdownView = class extends HTMLElement {
    * Updates conditional blocks, interpolations, and live expressions
    * without re-parsing the AST.
    */
-  _renderPending = false;
+  _isRendering = false;
   updateLiveBindings() {
-    if (this._renderPending) return;
-    this._renderPending = true;
-    const schedule = typeof queueMicrotask === "function" ? queueMicrotask : (fn) => setTimeout(fn, 0);
-    schedule(() => {
-      this._renderPending = false;
+    if (this._isRendering) return;
+    this._isRendering = true;
+    try {
       this.render();
-    });
+    } finally {
+      this._isRendering = false;
+    }
   }
 };
 if (typeof customElements !== "undefined") {
